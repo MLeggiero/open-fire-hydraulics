@@ -86,6 +86,124 @@ PSI_PER_FOOT: float = 0.433
 
 
 # ---------------------------------------------------------------------------
+# Standard Fittings - Equivalent Length in Feet by Pipe Size (inches)
+# Based on NFPA 13 and hydraulic reference data (Schedule 40)
+# ---------------------------------------------------------------------------
+
+# Format: {fitting_type: {pipe_diameter_in: equivalent_length_ft}}
+STANDARD_FITTINGS: dict[str, dict[float, float]] = {
+    "90_elbow": {
+        2.0: 5.0, 2.5: 6.0, 3.0: 7.0, 4.0: 10.0, 5.0: 12.0, 6.0: 14.0, 8.0: 18.0,
+    },
+    "45_elbow": {
+        2.0: 2.5, 2.5: 3.0, 3.0: 4.0, 4.0: 5.0, 5.0: 6.0, 6.0: 7.0, 8.0: 9.0,
+    },
+    "long_radius_90": {
+        2.0: 3.0, 2.5: 4.0, 3.0: 5.0, 4.0: 6.0, 5.0: 8.0, 6.0: 9.0, 8.0: 12.0,
+    },
+    "tee_flow_through": {
+        2.0: 3.0, 2.5: 4.0, 3.0: 5.0, 4.0: 6.0, 5.0: 8.0, 6.0: 9.0, 8.0: 12.0,
+    },
+    "tee_flow_branch": {
+        2.0: 10.0, 2.5: 12.0, 3.0: 15.0, 4.0: 20.0, 5.0: 25.0, 6.0: 30.0, 8.0: 40.0,
+    },
+    "gate_valve": {
+        2.0: 1.0, 2.5: 1.5, 3.0: 2.0, 4.0: 2.5, 5.0: 3.0, 6.0: 4.0, 8.0: 5.0,
+    },
+    "butterfly_valve": {
+        2.0: 6.0, 2.5: 7.0, 3.0: 10.0, 4.0: 12.0, 5.0: 18.0, 6.0: 21.0, 8.0: 30.0,
+    },
+    "check_valve_swing": {
+        2.0: 11.0, 2.5: 14.0, 3.0: 16.0, 4.0: 22.0, 5.0: 27.0, 6.0: 32.0, 8.0: 45.0,
+    },
+    "reducer": {
+        2.0: 1.0, 2.5: 1.5, 3.0: 2.0, 4.0: 2.5, 5.0: 3.0, 6.0: 3.5, 8.0: 4.0,
+    },
+    "coupling": {
+        2.0: 0.5, 2.5: 0.5, 3.0: 1.0, 4.0: 1.0, 5.0: 1.5, 6.0: 1.5, 8.0: 2.0,
+    },
+}
+
+# Human-readable names for fittings
+FITTING_NAMES: dict[str, str] = {
+    "90_elbow": "90° Elbow (standard)",
+    "45_elbow": "45° Elbow",
+    "long_radius_90": "90° Long Radius Elbow",
+    "tee_flow_through": "Tee (flow through run)",
+    "tee_flow_branch": "Tee (flow into branch)",
+    "gate_valve": "Gate Valve (fully open)",
+    "butterfly_valve": "Butterfly Valve",
+    "check_valve_swing": "Swing Check Valve",
+    "reducer": "Reducer/Increaser",
+    "coupling": "Coupling",
+}
+
+# Standard pipe sizes (inches)
+STANDARD_PIPE_SIZES: list[float] = [2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0]
+
+
+# ---------------------------------------------------------------------------
+# NFPA 13 Sprinkler System Demand Reference Data
+# ---------------------------------------------------------------------------
+
+# Occupancy hazard classifications with typical design parameters
+# Format: (density_gpm_per_sqft, design_area_sqft, hose_stream_gpm, duration_min)
+NFPA13_HAZARD_CLASSES: dict[str, dict] = {
+    "light_hazard": {
+        "name": "Light Hazard",
+        "density_gpm_sqft": 0.10,
+        "design_area_sqft": 1500,
+        "hose_stream_gpm": 100,
+        "duration_min": 30,
+        "examples": "Offices, churches, schools, hospitals, museums",
+    },
+    "ordinary_hazard_1": {
+        "name": "Ordinary Hazard Group 1",
+        "density_gpm_sqft": 0.15,
+        "design_area_sqft": 1500,
+        "hose_stream_gpm": 250,
+        "duration_min": 60,
+        "examples": "Parking garages, bakeries, laundries, restaurants",
+    },
+    "ordinary_hazard_2": {
+        "name": "Ordinary Hazard Group 2",
+        "density_gpm_sqft": 0.20,
+        "design_area_sqft": 1500,
+        "hose_stream_gpm": 250,
+        "duration_min": 90,
+        "examples": "Machine shops, dry cleaners, tire stores, warehouses",
+    },
+    "extra_hazard_1": {
+        "name": "Extra Hazard Group 1",
+        "density_gpm_sqft": 0.30,
+        "design_area_sqft": 2500,
+        "hose_stream_gpm": 500,
+        "duration_min": 90,
+        "examples": "Aircraft hangars, sawmills, plywood manufacturing",
+    },
+    "extra_hazard_2": {
+        "name": "Extra Hazard Group 2",
+        "density_gpm_sqft": 0.40,
+        "design_area_sqft": 2500,
+        "hose_stream_gpm": 500,
+        "duration_min": 120,
+        "examples": "Flammable liquid spraying, plastics processing",
+    },
+}
+
+# Common sprinkler K-factors (GPM / sqrt(psi))
+SPRINKLER_K_FACTORS: dict[str, float] = {
+    "standard_1/2":    5.6,    # Standard 1/2" orifice
+    "standard_17/32":  8.0,    # Standard 17/32" orifice
+    "large_drop":     11.2,    # Large drop / ESFR
+    "esfr_14":        14.0,    # ESFR K-14
+    "esfr_16.8":      16.8,    # ESFR K-16.8
+    "esfr_25.2":      25.2,    # ESFR K-25.2
+    "residential":     4.9,    # Residential sprinkler
+}
+
+
+# ---------------------------------------------------------------------------
 # Data classes
 # ---------------------------------------------------------------------------
 
@@ -207,6 +325,121 @@ class AdjustedSupplyResults:
     adjusted_available_flows: dict[int, float]   # {residual_psi: available_gpm}
 
     warnings: list[str] = field(default_factory=list)
+
+
+@dataclass
+class StandardFitting:
+    """A standard fitting selected from the library."""
+    fitting_type: str              # Key from STANDARD_FITTINGS
+    pipe_diameter_in: float        # Pipe size to look up equivalent length
+    quantity: int = 1              # Number of this fitting
+
+
+@dataclass
+class SystemDemand:
+    """Complete system demand parameters including site losses and sprinkler demand.
+
+    The demand curve has three key points:
+      D1 (0 GPM): Elevation head loss only (static starting point)
+      D2 (Sprinkler flow): Elevation + friction + device losses + sprinkler pressure
+      D3 (Total flow): D2 recalculated at sprinkler + hose flow (pass/fail point)
+
+    Site piping parameters:
+      - pipe_length_ft: total pipe run from hydrant/main to BOR
+      - pipe_diameter_in: inside diameter of supply pipe
+      - pipe_c_factor: Hazen-Williams C-factor for the pipe
+      - elevation_diff_ft: height of BOR above hydrant (positive = uphill)
+
+    Sprinkler system parameters:
+      - Use direct entry (sprinkler_flow_gpm, sprinkler_pressure_psi) OR
+      - Use hazard_class to calculate from NFPA 13 tables
+    """
+    # Site piping
+    pipe_length_ft: float = 0.0
+    pipe_diameter_in: float = 6.0
+    pipe_c_factor: float = 120.0
+    elevation_diff_ft: float = 0.0
+
+    # Standard fittings from library
+    fittings: list[StandardFitting] = field(default_factory=list)
+
+    # Device losses (BFP, meters - keep custom since they vary widely)
+    devices: list[DeviceLoss] = field(default_factory=list)
+
+    # Sprinkler demand - direct entry
+    sprinkler_flow_gpm: Optional[float] = None       # Sprinkler-only demand
+    sprinkler_pressure_psi: Optional[float] = None   # Required pressure at BOR
+
+    # Sprinkler demand - hazard-based (alternative to direct entry)
+    hazard_class: Optional[str] = None
+    design_area_sqft: Optional[float] = None
+    density_gpm_sqft: Optional[float] = None
+
+    # Hose stream allowance
+    hose_stream_gpm: float = 0.0
+
+    notes: str = ""
+
+
+@dataclass
+class DemandPoint:
+    """A single point on the demand curve."""
+    label: str                 # D1, D2, D3
+    flow_gpm: float
+    pressure_psi: float
+    description: str           # What this point represents
+
+
+@dataclass
+class DemandResults:
+    """Results of system demand analysis with 3-point demand curve."""
+    # Hazard info (if used)
+    hazard_class: Optional[str]
+    hazard_name: Optional[str]
+    design_area_sqft: float
+    density_gpm_sqft: float
+
+    # Calculated demands
+    sprinkler_demand_gpm: float      # Density x area (or direct entry)
+    hose_stream_gpm: float           # Hose allowance
+    total_demand_gpm: float          # Sprinkler + hose stream
+
+    # Loss breakdown at D3 (total flow)
+    elevation_loss_psi: float
+    pipe_friction_loss_psi: float
+    fittings_friction_loss_psi: float
+    device_loss_psi: float
+    sprinkler_pressure_psi: float
+    total_demand_pressure_psi: float  # Sum of all losses
+
+    # Three-point demand curve
+    d1: DemandPoint   # (0 GPM, elevation loss) - static head
+    d2: DemandPoint   # (sprinkler flow, all losses at sprinkler flow)
+    d3: DemandPoint   # (total flow, all losses at total flow) - pass/fail point
+
+    # For plotting - the three points as a list
+    demand_curve: list[tuple[float, float]]
+
+    # Supply adequacy check (at D3)
+    supply_at_demand_flow_psi: Optional[float]  # Supply pressure at total flow
+    safety_margin_psi: Optional[float]          # Supply - demand (positive = adequate)
+    is_adequate: Optional[bool]                 # True if supply >= demand at D3
+
+    warnings: list[str] = field(default_factory=list)
+
+
+# Keep old SprinklerDemand for backwards compatibility during transition
+@dataclass
+class SprinklerDemand:
+    """DEPRECATED: Use SystemDemand instead."""
+    demand_flow_gpm: Optional[float] = None
+    demand_pressure_psi: Optional[float] = None
+    hazard_class: Optional[str] = None
+    design_area_sqft: Optional[float] = None
+    density_gpm_sqft: Optional[float] = None
+    hose_stream_gpm: Optional[float] = None
+    system_friction_k: Optional[float] = None
+    notes: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -511,6 +744,381 @@ def manual_adjust_supply_curve(
         total_loss_at_test_flow_psi=round(total_loss_psi, 2),
         adjusted_curve=adjusted_curve,
         adjusted_available_flows=adjusted_available,
+        warnings=warnings,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Sprinkler demand calculations
+# ---------------------------------------------------------------------------
+
+def calculate_sprinkler_demand(demand: SprinklerDemand) -> DemandResults:
+    """Calculate sprinkler system hydraulic demand and generate demand curve.
+
+    The demand curve represents the pressure required at BOR as flow increases.
+    It slopes upward following the N^1.85 relationship: P = k * Q^1.85
+
+    Returns DemandResults with the demand point, demand curve, and parameters.
+    """
+    warnings: list[str] = []
+    hazard_name: Optional[str] = None
+    hazard_class = demand.hazard_class
+
+    # Determine density, area, and hose stream
+    if demand.demand_flow_gpm is not None and demand.demand_pressure_psi is not None:
+        # Direct entry mode
+        sprinkler_demand = demand.demand_flow_gpm
+        demand_pressure = demand.demand_pressure_psi
+        density = 0.0
+        area = 0.0
+        hose_stream = demand.hose_stream_gpm if demand.hose_stream_gpm is not None else 0.0
+
+    elif hazard_class is not None and hazard_class in NFPA13_HAZARD_CLASSES:
+        # Hazard-based calculation
+        hc = NFPA13_HAZARD_CLASSES[hazard_class]
+        hazard_name = hc["name"]
+
+        density = demand.density_gpm_sqft if demand.density_gpm_sqft else hc["density_gpm_sqft"]
+        area = demand.design_area_sqft if demand.design_area_sqft else hc["design_area_sqft"]
+        hose_stream = demand.hose_stream_gpm if demand.hose_stream_gpm is not None else hc["hose_stream_gpm"]
+
+        sprinkler_demand = density * area
+
+        # For hazard-based, we need demand_pressure_psi to be provided separately
+        # or we use a typical BOR pressure estimate
+        if demand.demand_pressure_psi is not None:
+            demand_pressure = demand.demand_pressure_psi
+        else:
+            # Estimate: typical remote sprinkler needs ~7 psi + some system friction
+            # User should provide actual calculated value for accuracy
+            demand_pressure = 50.0  # Conservative default
+            warnings.append(
+                "No BOR pressure specified. Using default 50 psi. "
+                "For accurate analysis, enter the actual required BOR pressure from hydraulic calculations."
+            )
+    else:
+        raise ValueError(
+            "Must provide either (demand_flow_gpm + demand_pressure_psi) "
+            "or a valid hazard_class from NFPA13_HAZARD_CLASSES."
+        )
+
+    total_demand = sprinkler_demand + hose_stream
+
+    # Generate demand curve
+    # The curve follows P = k * Q^1.85 where k = demand_pressure / total_demand^1.85
+    # This assumes the system friction follows N^1.85 from zero flow
+    if demand.system_friction_k is not None:
+        k = demand.system_friction_k
+    elif total_demand > 0:
+        k = demand_pressure / (total_demand ** HW_EXPONENT)
+    else:
+        k = 0.0
+
+    demand_curve: list[tuple[float, float]] = []
+    # Generate points from 0 to total_demand * 1.2 (a bit beyond for plotting)
+    max_q = total_demand * 1.2 if total_demand > 0 else 1000.0
+    num_points = 50
+    for i in range(num_points + 1):
+        q = (i / num_points) * max_q
+        if q > 0:
+            p = k * (q ** HW_EXPONENT)
+        else:
+            p = 0.0
+        demand_curve.append((q, p))
+
+    return DemandResults(
+        hazard_class=hazard_class,
+        hazard_name=hazard_name,
+        design_area_sqft=area,
+        density_gpm_sqft=density,
+        sprinkler_demand_gpm=round(sprinkler_demand, 1),
+        hose_stream_gpm=round(hose_stream, 1),
+        total_demand_gpm=round(total_demand, 1),
+        demand_pressure_psi=round(demand_pressure, 1),
+        demand_curve=demand_curve,
+        supply_at_demand_flow_psi=None,
+        safety_margin_psi=None,
+        is_adequate=None,
+        warnings=warnings,
+    )
+
+
+def check_supply_adequacy(
+    supply_curve: list[tuple[float, float]],
+    demand_results: DemandResults,
+) -> DemandResults:
+    """Check if the supply curve provides adequate pressure at the demand flow.
+
+    Interpolates the supply curve at the total demand flow and compares
+    to the required demand pressure. Updates the DemandResults with:
+      - supply_at_demand_flow_psi
+      - safety_margin_psi (positive = adequate)
+      - is_adequate (True/False)
+
+    Pass in the adjusted supply curve (at BOR) if site losses apply.
+    """
+    demand_flow = demand_results.total_demand_gpm
+    demand_pressure = demand_results.demand_pressure_psi
+    warnings = demand_results.warnings[:]
+
+    # Find supply pressure at demand flow via linear interpolation
+    supply_at_demand: Optional[float] = None
+    for j in range(1, len(supply_curve)):
+        q_prev, p_prev = supply_curve[j - 1]
+        q_curr, p_curr = supply_curve[j]
+        if q_prev <= demand_flow <= q_curr:
+            if q_curr == q_prev:
+                supply_at_demand = p_curr
+            else:
+                frac = (demand_flow - q_prev) / (q_curr - q_prev)
+                supply_at_demand = p_prev + frac * (p_curr - p_prev)
+            break
+
+    # Handle case where demand flow exceeds supply curve range
+    if supply_at_demand is None:
+        if demand_flow > supply_curve[-1][0]:
+            # Extrapolate (supply likely zero or negative)
+            supply_at_demand = 0.0
+            warnings.append(
+                f"Demand flow ({demand_flow:,.0f} GPM) exceeds supply curve range. "
+                f"Water supply cannot deliver this flow."
+            )
+        else:
+            # Demand flow is below curve start (shouldn't happen, but handle it)
+            supply_at_demand = supply_curve[0][1]
+
+    safety_margin = supply_at_demand - demand_pressure
+    is_adequate = safety_margin >= 0
+
+    if not is_adequate:
+        warnings.append(
+            f"INADEQUATE SUPPLY: Demand requires {demand_pressure:.0f} psi at "
+            f"{demand_flow:,.0f} GPM, but supply only provides {supply_at_demand:.0f} psi. "
+            f"Shortfall: {abs(safety_margin):.1f} psi. A fire pump may be required."
+        )
+
+    return DemandResults(
+        hazard_class=demand_results.hazard_class,
+        hazard_name=demand_results.hazard_name,
+        design_area_sqft=demand_results.design_area_sqft,
+        density_gpm_sqft=demand_results.density_gpm_sqft,
+        sprinkler_demand_gpm=demand_results.sprinkler_demand_gpm,
+        hose_stream_gpm=demand_results.hose_stream_gpm,
+        total_demand_gpm=demand_results.total_demand_gpm,
+        demand_pressure_psi=demand_results.demand_pressure_psi,
+        demand_curve=demand_results.demand_curve,
+        elevation_loss_psi=0.0,
+        pipe_friction_loss_psi=0.0,
+        fittings_friction_loss_psi=0.0,
+        device_loss_psi=0.0,
+        total_demand_pressure_psi=demand_results.demand_pressure_psi,
+        d1=DemandPoint("D1", 0.0, 0.0, "Static"),
+        d2=DemandPoint("D2", demand_results.sprinkler_demand_gpm,
+                       demand_results.demand_pressure_psi, "Sprinkler demand"),
+        d3=DemandPoint("D3", demand_results.total_demand_gpm,
+                       demand_results.demand_pressure_psi, "Total demand"),
+        supply_at_demand_flow_psi=round(supply_at_demand, 1),
+        safety_margin_psi=round(safety_margin, 1),
+        is_adequate=is_adequate,
+        warnings=warnings,
+    )
+
+
+def get_fitting_equivalent_length(fitting: StandardFitting) -> float:
+    """Look up equivalent length for a standard fitting at the given pipe size.
+
+    Returns the equivalent length in feet, or 0 if the fitting/size is not found.
+    """
+    fitting_data = STANDARD_FITTINGS.get(fitting.fitting_type)
+    if fitting_data is None:
+        return 0.0
+
+    # Try exact match first
+    if fitting.pipe_diameter_in in fitting_data:
+        return fitting_data[fitting.pipe_diameter_in] * fitting.quantity
+
+    # Find closest size (interpolate between known sizes)
+    sizes = sorted(fitting_data.keys())
+    if fitting.pipe_diameter_in < sizes[0]:
+        return fitting_data[sizes[0]] * fitting.quantity
+    if fitting.pipe_diameter_in > sizes[-1]:
+        return fitting_data[sizes[-1]] * fitting.quantity
+
+    # Linear interpolation
+    for i in range(len(sizes) - 1):
+        if sizes[i] <= fitting.pipe_diameter_in <= sizes[i + 1]:
+            frac = (fitting.pipe_diameter_in - sizes[i]) / (sizes[i + 1] - sizes[i])
+            eq_len = fitting_data[sizes[i]] + frac * (fitting_data[sizes[i + 1]] - fitting_data[sizes[i]])
+            return eq_len * fitting.quantity
+
+    return 0.0
+
+
+def calculate_system_demand(
+    demand: SystemDemand,
+    supply_curve: Optional[list[tuple[float, float]]] = None,
+) -> DemandResults:
+    """Calculate 3-point demand curve for a sprinkler system.
+
+    The demand curve has three key points:
+      D1 (0 GPM): Elevation head loss only - the static starting pressure
+      D2 (sprinkler flow): All losses at sprinkler-only flow + sprinkler pressure
+      D3 (total flow): All losses at total flow + sprinkler pressure (pass/fail point)
+
+    If supply_curve is provided, checks supply adequacy at D3.
+    """
+    warnings: list[str] = []
+    hazard_class = demand.hazard_class
+    hazard_name: Optional[str] = None
+
+    # Determine sprinkler flow and pressure
+    if demand.sprinkler_flow_gpm is not None and demand.sprinkler_pressure_psi is not None:
+        # Direct entry mode
+        sprinkler_flow = demand.sprinkler_flow_gpm
+        sprinkler_pressure = demand.sprinkler_pressure_psi
+        density = 0.0
+        area = 0.0
+    elif hazard_class is not None and hazard_class in NFPA13_HAZARD_CLASSES:
+        # Hazard-based calculation
+        hc = NFPA13_HAZARD_CLASSES[hazard_class]
+        hazard_name = hc["name"]
+        density = demand.density_gpm_sqft if demand.density_gpm_sqft else hc["density_gpm_sqft"]
+        area = demand.design_area_sqft if demand.design_area_sqft else hc["design_area_sqft"]
+        sprinkler_flow = density * area
+
+        if demand.sprinkler_pressure_psi is not None:
+            sprinkler_pressure = demand.sprinkler_pressure_psi
+        else:
+            sprinkler_pressure = 50.0
+            warnings.append(
+                "No sprinkler pressure specified. Using default 50 psi. "
+                "For accurate analysis, enter the actual required BOR pressure."
+            )
+    else:
+        raise ValueError(
+            "Must provide either (sprinkler_flow_gpm + sprinkler_pressure_psi) "
+            "or a valid hazard_class."
+        )
+
+    hose_stream = demand.hose_stream_gpm
+    total_flow = sprinkler_flow + hose_stream
+
+    # Calculate losses at each flow point
+    # D1: 0 GPM - only elevation (static head)
+    elevation_loss = demand.elevation_diff_ft * PSI_PER_FOOT
+
+    # Calculate equivalent length from standard fittings
+    fittings_equiv_length = sum(
+        get_fitting_equivalent_length(f) for f in demand.fittings
+    )
+
+    # D2: Losses at sprinkler flow
+    pipe_friction_d2 = calc_hw_friction_loss(
+        sprinkler_flow, demand.pipe_length_ft, demand.pipe_diameter_in, demand.pipe_c_factor
+    )
+    fittings_friction_d2 = calc_hw_friction_loss(
+        sprinkler_flow, fittings_equiv_length, demand.pipe_diameter_in, demand.pipe_c_factor
+    )
+    device_loss_d2 = sum(calc_device_loss(d, sprinkler_flow) for d in demand.devices)
+    total_losses_d2 = elevation_loss + pipe_friction_d2 + fittings_friction_d2 + device_loss_d2
+    d2_pressure = total_losses_d2 + sprinkler_pressure
+
+    # D3: Losses at total flow (sprinkler + hose)
+    pipe_friction_d3 = calc_hw_friction_loss(
+        total_flow, demand.pipe_length_ft, demand.pipe_diameter_in, demand.pipe_c_factor
+    )
+    fittings_friction_d3 = calc_hw_friction_loss(
+        total_flow, fittings_equiv_length, demand.pipe_diameter_in, demand.pipe_c_factor
+    )
+    device_loss_d3 = sum(calc_device_loss(d, total_flow) for d in demand.devices)
+    total_losses_d3 = elevation_loss + pipe_friction_d3 + fittings_friction_d3 + device_loss_d3
+    d3_pressure = total_losses_d3 + sprinkler_pressure
+
+    # Create the three demand points
+    d1 = DemandPoint(
+        label="D1",
+        flow_gpm=0.0,
+        pressure_psi=round(elevation_loss, 1),
+        description="Elevation head (static)",
+    )
+    d2 = DemandPoint(
+        label="D2",
+        flow_gpm=round(sprinkler_flow, 1),
+        pressure_psi=round(d2_pressure, 1),
+        description="Sprinkler demand",
+    )
+    d3 = DemandPoint(
+        label="D3",
+        flow_gpm=round(total_flow, 1),
+        pressure_psi=round(d3_pressure, 1),
+        description="Total demand (sprinkler + hose)",
+    )
+
+    # Demand curve is just the three points
+    demand_curve = [
+        (d1.flow_gpm, d1.pressure_psi),
+        (d2.flow_gpm, d2.pressure_psi),
+        (d3.flow_gpm, d3.pressure_psi),
+    ]
+
+    # Check supply adequacy at D3 if supply curve provided
+    supply_at_d3: Optional[float] = None
+    safety_margin: Optional[float] = None
+    is_adequate: Optional[bool] = None
+
+    if supply_curve:
+        # Find supply pressure at D3 flow via linear interpolation
+        for j in range(1, len(supply_curve)):
+            q_prev, p_prev = supply_curve[j - 1]
+            q_curr, p_curr = supply_curve[j]
+            if q_prev <= total_flow <= q_curr:
+                if q_curr == q_prev:
+                    supply_at_d3 = p_curr
+                else:
+                    frac = (total_flow - q_prev) / (q_curr - q_prev)
+                    supply_at_d3 = p_prev + frac * (p_curr - p_prev)
+                break
+
+        if supply_at_d3 is None:
+            if total_flow > supply_curve[-1][0]:
+                supply_at_d3 = 0.0
+                warnings.append(
+                    f"Total demand ({total_flow:,.0f} GPM) exceeds supply curve range."
+                )
+            else:
+                supply_at_d3 = supply_curve[0][1]
+
+        safety_margin = supply_at_d3 - d3_pressure
+        is_adequate = safety_margin >= 0
+
+        if not is_adequate:
+            warnings.append(
+                f"INADEQUATE SUPPLY: Demand requires {d3_pressure:.0f} psi at "
+                f"{total_flow:,.0f} GPM, but supply provides {supply_at_d3:.0f} psi. "
+                f"Shortfall: {abs(safety_margin):.1f} psi."
+            )
+
+    return DemandResults(
+        hazard_class=hazard_class,
+        hazard_name=hazard_name,
+        design_area_sqft=area,
+        density_gpm_sqft=density,
+        sprinkler_demand_gpm=round(sprinkler_flow, 1),
+        hose_stream_gpm=round(hose_stream, 1),
+        total_demand_gpm=round(total_flow, 1),
+        elevation_loss_psi=round(elevation_loss, 2),
+        pipe_friction_loss_psi=round(pipe_friction_d3, 2),
+        fittings_friction_loss_psi=round(fittings_friction_d3, 2),
+        device_loss_psi=round(device_loss_d3, 2),
+        sprinkler_pressure_psi=round(sprinkler_pressure, 1),
+        total_demand_pressure_psi=round(d3_pressure, 1),
+        d1=d1,
+        d2=d2,
+        d3=d3,
+        demand_curve=demand_curve,
+        supply_at_demand_flow_psi=round(supply_at_d3, 1) if supply_at_d3 else None,
+        safety_margin_psi=round(safety_margin, 1) if safety_margin else None,
+        is_adequate=is_adequate,
         warnings=warnings,
     )
 

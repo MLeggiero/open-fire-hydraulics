@@ -34,22 +34,25 @@ from matplotlib.ticker import FixedLocator, FuncFormatter
 from fire_flow_test import (
     FlowTestInput,
     FlowTestResults,
-    SiteConditions,
-    FittingLoss,
     DeviceLoss,
-    AdjustedSupplyResults,
+    DemandResults,
+    DemandPoint,
+    SystemDemand,
+    StandardFitting,
     analyze_flow_test,
-    adjust_supply_curve,
-    manual_adjust_supply_curve,
+    calculate_system_demand,
     calc_pitot_flow,
     load_from_json,
-    load_site_from_json,
     export_results_json,
     export_curve_csv,
     OUTLET_COEFFICIENTS,
     C_FACTORS,
     STANDARD_RESIDUAL_TARGETS,
     STANDARD_OUTLET_DIAMETERS,
+    NFPA13_HAZARD_CLASSES,
+    STANDARD_FITTINGS,
+    FITTING_NAMES,
+    STANDARD_PIPE_SIZES,
 )
 
 
@@ -293,6 +296,116 @@ class DevicesListWidget(ttk.Frame):
         self._rows.clear()
 
 
+class StandardFittingsWidget(ttk.Frame):
+    """Dynamic list of standard fittings with auto-lookup of equivalent lengths."""
+
+    def __init__(self, parent, pipe_diameter_var: tk.StringVar, **kw):
+        super().__init__(parent, **kw)
+        self._pipe_diam_var = pipe_diameter_var
+        self._rows: list[dict] = []
+        self._row_frame = ttk.Frame(self)
+        self._row_frame.pack(fill="x")
+
+        btn = ttk.Button(self, text="+ Add Fitting", command=self.add_row)
+        btn.pack(anchor="w", pady=(4, 0))
+
+    def add_row(self, fitting_type: str = "", quantity: int = 1):
+        frame = ttk.Frame(self._row_frame)
+        frame.pack(fill="x", pady=1)
+
+        sv_type = tk.StringVar(value=fitting_type)
+        sv_qty = tk.IntVar(value=quantity)
+        sv_equiv = tk.StringVar(value="")
+
+        # Fitting type dropdown
+        fitting_labels = list(FITTING_NAMES.values())
+        cb = ttk.Combobox(frame, textvariable=sv_type, values=fitting_labels,
+                          state="readonly", width=24)
+        cb.pack(side="left", padx=(0, 4))
+
+        # Quantity
+        ttk.Label(frame, text="Qty:").pack(side="left")
+        ttk.Spinbox(frame, textvariable=sv_qty, from_=1, to=20, width=3).pack(side="left", padx=(2, 4))
+
+        # Equivalent length (auto-calculated, read-only)
+        ttk.Label(frame, text="=").pack(side="left")
+        ttk.Label(frame, textvariable=sv_equiv, width=6).pack(side="left", padx=(2, 0))
+        ttk.Label(frame, text="ft").pack(side="left", padx=(0, 4))
+
+        idx = len(self._rows)
+        def remove(i=idx):
+            self._remove_row(i)
+        ttk.Button(frame, text="X", width=3, command=remove).pack(side="left")
+
+        row_data = {"frame": frame, "sv_type": sv_type, "sv_qty": sv_qty, "sv_equiv": sv_equiv}
+        self._rows.append(row_data)
+
+        # Bind updates
+        def update_equiv(*_):
+            self._update_equiv_length(row_data)
+        sv_type.trace_add("write", update_equiv)
+        sv_qty.trace_add("write", update_equiv)
+        self._pipe_diam_var.trace_add("write", update_equiv)
+        update_equiv()
+
+    def _update_equiv_length(self, row_data):
+        """Calculate equivalent length based on fitting type, pipe size, and quantity."""
+        type_name = row_data["sv_type"].get()
+        # Find the fitting key from the name
+        fitting_key = None
+        for key, name in FITTING_NAMES.items():
+            if name == type_name:
+                fitting_key = key
+                break
+        if not fitting_key:
+            row_data["sv_equiv"].set("")
+            return
+
+        try:
+            pipe_diam = float(self._pipe_diam_var.get())
+            qty = row_data["sv_qty"].get()
+        except (ValueError, tk.TclError):
+            row_data["sv_equiv"].set("?")
+            return
+
+        fitting = StandardFitting(fitting_key, pipe_diam, qty)
+        from fire_flow_test import get_fitting_equivalent_length
+        equiv = get_fitting_equivalent_length(fitting)
+        row_data["sv_equiv"].set(f"{equiv:.1f}")
+
+    def _remove_row(self, idx: int):
+        if idx < len(self._rows):
+            self._rows[idx]["frame"].destroy()
+            self._rows.pop(idx)
+            for i, row in enumerate(self._rows):
+                for child in row["frame"].winfo_children():
+                    if isinstance(child, ttk.Button) and child.cget("text") == "X":
+                        child.configure(command=lambda ii=i: self._remove_row(ii))
+
+    def get_fittings(self, pipe_diameter: float) -> list[StandardFitting]:
+        """Return list of StandardFitting objects."""
+        result = []
+        for row in self._rows:
+            type_name = row["sv_type"].get()
+            for key, name in FITTING_NAMES.items():
+                if name == type_name:
+                    qty = row["sv_qty"].get()
+                    result.append(StandardFitting(key, pipe_diameter, qty))
+                    break
+        return result
+
+    def set_fittings(self, fittings: list[StandardFitting]):
+        self.clear()
+        for f in fittings:
+            name = FITTING_NAMES.get(f.fitting_type, f.fitting_type)
+            self.add_row(name, f.quantity)
+
+    def clear(self):
+        for row in self._rows:
+            row["frame"].destroy()
+        self._rows.clear()
+
+
 # ---------------------------------------------------------------------------
 # Flow test input frame
 # ---------------------------------------------------------------------------
@@ -511,107 +624,173 @@ class FlowTestInputFrame(ttk.LabelFrame):
 
 
 # ---------------------------------------------------------------------------
-# Site conditions frame
+# System Demand Frame (combined site losses + sprinkler demand)
 # ---------------------------------------------------------------------------
 
-class SiteConditionsFrame(ttk.LabelFrame):
-    """Input form for site adjustment parameters.
+class SystemDemandFrame(ttk.LabelFrame):
+    """Unified input for system demand analysis.
 
-    Supports two modes:
-      - *Calculate*: detailed pipe / elevation / device parameters.
-      - *Manual*: user enters a single total pressure loss (psi).
+    Combines site piping losses and sprinkler demand into a single frame.
+    The demand curve is plotted as 3 points:
+      D1 (0 GPM): Elevation head only
+      D2 (Sprinkler flow): All losses + sprinkler pressure
+      D3 (Total flow): All losses at total flow (pass/fail point)
     """
 
     def __init__(self, parent, **kw):
-        super().__init__(parent, text="Pressure Loss Adjustment (Optional)", **kw)
+        super().__init__(parent, text="System Demand Analysis (Optional)", **kw)
 
         self._enabled = tk.BooleanVar(value=False)
-        # "calc" = detailed calculator, "manual" = flat psi entry
-        self._mode = tk.StringVar(value="calc")
-        self._sv_manual_loss = tk.StringVar()
+        self._demand_mode = tk.StringVar(value="direct")  # "direct" or "hazard"
 
-        self._sv_pipe_length = tk.StringVar()
-        self._sv_pipe_diam = tk.StringVar()
-        self._sv_elevation = tk.StringVar()
-        self._sv_c_factor = tk.StringVar(value="120.0")
+        # Site piping vars
+        self._sv_pipe_length = tk.StringVar(value="0")
+        self._sv_pipe_diam = tk.StringVar(value="6")
+        self._sv_elevation = tk.StringVar(value="0")
+        self._sv_c_factor = tk.StringVar(value="120")
+
+        # Sprinkler demand vars (direct)
+        self._sv_sprinkler_flow = tk.StringVar()
+        self._sv_sprinkler_pressure = tk.StringVar()
+        self._sv_hose_stream = tk.StringVar(value="100")
+
+        # Hazard-based vars
+        self._sv_hazard_class = tk.StringVar()
+        self._sv_design_area = tk.StringVar()
+        self._sv_density = tk.StringVar()
 
         self._build_widgets()
         self._enabled.trace_add("write", self._toggle_enabled)
-        self._mode.trace_add("write", self._toggle_mode)
+        self._demand_mode.trace_add("write", self._toggle_demand_mode)
+        self._sv_hazard_class.trace_add("write", self._on_hazard_selected)
         self._toggle_enabled()
 
     def _build_widgets(self):
         pad = {"padx": 6, "pady": 2}
 
-        ttk.Checkbutton(self, text="Enable Pressure Loss Adjustment",
+        ttk.Checkbutton(self, text="Enable Demand Analysis",
                          variable=self._enabled).grid(row=0, column=0, columnspan=3, sticky="w", **pad)
 
-        # --- Mode selector ---
-        mode_frame = ttk.Frame(self)
-        mode_frame.grid(row=1, column=0, columnspan=3, sticky="w", padx=16)
-        self._rb_calc = ttk.Radiobutton(mode_frame, text="Calculate from site piping",
-                                         variable=self._mode, value="calc")
-        self._rb_calc.pack(side="left", padx=(0, 12))
-        self._rb_manual = ttk.Radiobutton(mode_frame, text="Manual total loss",
-                                           variable=self._mode, value="manual")
-        self._rb_manual.pack(side="left")
-        self._mode_frame = mode_frame
-
-        # --- Manual loss entry ---
-        self._manual_frame = ttk.Frame(self)
-        self._manual_frame.grid(row=2, column=0, columnspan=3, sticky="ew", padx=16)
-
-        ttk.Label(self._manual_frame, text="Total Pressure Loss:").grid(
-            row=0, column=0, sticky="e", **pad)
-        ttk.Entry(self._manual_frame, textvariable=self._sv_manual_loss,
-                  width=10).grid(row=0, column=1, sticky="w", **pad)
-        ttk.Label(self._manual_frame, text="psi").grid(row=0, column=2, sticky="w")
-        ttk.Label(self._manual_frame,
-                  text="Overall loss between hydrant and point of use",
-                  font=("Segoe UI", 8), foreground="gray").grid(
-            row=1, column=0, columnspan=3, sticky="w", **pad)
-
-        # --- Detailed calculator fields ---
-        self._fields_frame = ttk.Frame(self)
-        self._fields_frame.grid(row=3, column=0, columnspan=3, sticky="ew")
+        # Main content frame
+        self._content = ttk.Frame(self)
+        self._content.grid(row=1, column=0, columnspan=3, sticky="nsew", padx=4)
 
         row = 0
+
+        # === Site Piping Section ===
+        ttk.Label(self._content, text="Site Piping",
+                  font=("Segoe UI", 10, "bold")).grid(row=row, column=0, columnspan=3, sticky="w", pady=(4, 2))
+        row += 1
+
         for label, sv, unit in [
-            ("Pipe Length *:", self._sv_pipe_length, "ft"),
-            ("Pipe Diameter *:", self._sv_pipe_diam, "in"),
-            ("Elevation Diff *:", self._sv_elevation, "ft"),
+            ("Pipe Length:", self._sv_pipe_length, "ft"),
+            ("Pipe Diameter:", self._sv_pipe_diam, "in"),
+            ("Elevation Diff:", self._sv_elevation, "ft (+ = uphill)"),
         ]:
-            ttk.Label(self._fields_frame, text=label).grid(row=row, column=0, sticky="e", **pad)
-            ttk.Entry(self._fields_frame, textvariable=sv, width=10).grid(row=row, column=1, sticky="w", **pad)
-            ttk.Label(self._fields_frame, text=unit).grid(row=row, column=2, sticky="w")
+            ttk.Label(self._content, text=label).grid(row=row, column=0, sticky="e", **pad)
+            ttk.Entry(self._content, textvariable=sv, width=8).grid(row=row, column=1, sticky="w", **pad)
+            ttk.Label(self._content, text=unit).grid(row=row, column=2, sticky="w")
             row += 1
 
-        # C-factor with combobox
+        # C-factor
         c_labels = [f"{k.replace('_', ' ').title()} ({v:.0f})" for k, v in C_FACTORS.items()]
-        ttk.Label(self._fields_frame, text="C-Factor:").grid(row=row, column=0, sticky="e", **pad)
-        self._c_combo = ttk.Combobox(self._fields_frame, textvariable=self._sv_c_factor,
-                                      values=c_labels, width=24)
+        ttk.Label(self._content, text="C-Factor:").grid(row=row, column=0, sticky="e", **pad)
+        self._c_combo = ttk.Combobox(self._content, textvariable=self._sv_c_factor,
+                                      values=c_labels, width=20)
         self._c_combo.grid(row=row, column=1, columnspan=2, sticky="w", **pad)
         self._c_combo.bind("<<ComboboxSelected>>", self._on_c_factor_selected)
         row += 1
 
-        # Fittings
-        ttk.Label(self._fields_frame, text="Fittings:",
+        # Standard Fittings
+        ttk.Label(self._content, text="Fittings:",
                   font=("Segoe UI", 9, "bold")).grid(row=row, column=0, sticky="nw", **pad)
-        self._fittings = FittingsListWidget(self._fields_frame)
+        self._fittings = StandardFittingsWidget(self._content, self._sv_pipe_diam)
         self._fittings.grid(row=row, column=1, columnspan=2, sticky="ew", **pad)
         row += 1
 
-        # Devices
-        ttk.Label(self._fields_frame, text="Devices:",
+        # Device Losses (BFP, etc.)
+        ttk.Label(self._content, text="Devices:",
                   font=("Segoe UI", 9, "bold")).grid(row=row, column=0, sticky="nw", **pad)
-        self._devices = DevicesListWidget(self._fields_frame)
+        self._devices = DevicesListWidget(self._content)
         self._devices.grid(row=row, column=1, columnspan=2, sticky="ew", **pad)
+        row += 1
 
-        self._fields_frame.columnconfigure(1, weight=1)
+        # === Sprinkler Demand Section ===
+        ttk.Separator(self._content, orient="horizontal").grid(
+            row=row, column=0, columnspan=3, sticky="ew", pady=8)
+        row += 1
+
+        ttk.Label(self._content, text="Sprinkler Demand",
+                  font=("Segoe UI", 10, "bold")).grid(row=row, column=0, columnspan=3, sticky="w", pady=(0, 2))
+        row += 1
+
+        # Mode selector
+        mode_frame = ttk.Frame(self._content)
+        mode_frame.grid(row=row, column=0, columnspan=3, sticky="w", padx=4)
+        ttk.Radiobutton(mode_frame, text="Direct entry",
+                         variable=self._demand_mode, value="direct").pack(side="left", padx=(0, 12))
+        ttk.Radiobutton(mode_frame, text="NFPA 13 hazard",
+                         variable=self._demand_mode, value="hazard").pack(side="left")
+        self._mode_frame = mode_frame
+        row += 1
+
+        # Direct entry frame
+        self._direct_frame = ttk.Frame(self._content)
+        self._direct_frame.grid(row=row, column=0, columnspan=3, sticky="ew", padx=8)
+        drow = 0
+        ttk.Label(self._direct_frame, text="Sprinkler Flow:").grid(row=drow, column=0, sticky="e", **pad)
+        ttk.Entry(self._direct_frame, textvariable=self._sv_sprinkler_flow, width=8).grid(
+            row=drow, column=1, sticky="w", **pad)
+        ttk.Label(self._direct_frame, text="GPM").grid(row=drow, column=2, sticky="w")
+        drow += 1
+        ttk.Label(self._direct_frame, text="Sprinkler Pressure:").grid(row=drow, column=0, sticky="e", **pad)
+        ttk.Entry(self._direct_frame, textvariable=self._sv_sprinkler_pressure, width=8).grid(
+            row=drow, column=1, sticky="w", **pad)
+        ttk.Label(self._direct_frame, text="psi (at BOR)").grid(row=drow, column=2, sticky="w")
+        row += 1
+
+        # Hazard-based frame
+        self._hazard_frame = ttk.Frame(self._content)
+        self._hazard_frame.grid(row=row, column=0, columnspan=3, sticky="ew", padx=8)
+        hrow = 0
+        ttk.Label(self._hazard_frame, text="Hazard Class:").grid(row=hrow, column=0, sticky="e", **pad)
+        hazard_labels = [hc["name"] for hc in NFPA13_HAZARD_CLASSES.values()]
+        self._hazard_combo = ttk.Combobox(self._hazard_frame, textvariable=self._sv_hazard_class,
+                                           values=hazard_labels, state="readonly", width=22)
+        self._hazard_combo.grid(row=hrow, column=1, columnspan=2, sticky="w", **pad)
+        hrow += 1
+        self._hazard_info = ttk.Label(self._hazard_frame, text="",
+                                       font=("Segoe UI", 8), foreground="gray", wraplength=200)
+        self._hazard_info.grid(row=hrow, column=0, columnspan=3, sticky="w", **pad)
+        hrow += 1
+        ttk.Label(self._hazard_frame, text="Design Area:").grid(row=hrow, column=0, sticky="e", **pad)
+        ttk.Entry(self._hazard_frame, textvariable=self._sv_design_area, width=8).grid(
+            row=hrow, column=1, sticky="w", **pad)
+        ttk.Label(self._hazard_frame, text="ft²").grid(row=hrow, column=2, sticky="w")
+        hrow += 1
+        ttk.Label(self._hazard_frame, text="Density:").grid(row=hrow, column=0, sticky="e", **pad)
+        ttk.Entry(self._hazard_frame, textvariable=self._sv_density, width=8).grid(
+            row=hrow, column=1, sticky="w", **pad)
+        ttk.Label(self._hazard_frame, text="gpm/ft²").grid(row=hrow, column=2, sticky="w")
+        hrow += 1
+        ttk.Label(self._hazard_frame, text="Sprinkler Pressure:").grid(row=hrow, column=0, sticky="e", **pad)
+        ttk.Entry(self._hazard_frame, textvariable=self._sv_sprinkler_pressure, width=8).grid(
+            row=hrow, column=1, sticky="w", **pad)
+        ttk.Label(self._hazard_frame, text="psi").grid(row=hrow, column=2, sticky="w")
+        row += 1
+
+        # Hose stream (always visible when enabled)
+        ttk.Separator(self._content, orient="horizontal").grid(
+            row=row, column=0, columnspan=3, sticky="ew", pady=4)
+        row += 1
+        ttk.Label(self._content, text="Hose Stream:").grid(row=row, column=0, sticky="e", **pad)
+        ttk.Entry(self._content, textvariable=self._sv_hose_stream, width=8).grid(
+            row=row, column=1, sticky="w", **pad)
+        ttk.Label(self._content, text="GPM").grid(row=row, column=2, sticky="w")
+
+        self._content.columnconfigure(1, weight=1)
 
     def _on_c_factor_selected(self, _):
-        # Extract numeric value from label like "Pvc (150)"
         text = self._sv_c_factor.get()
         try:
             val = text.split("(")[1].rstrip(")")
@@ -619,25 +798,32 @@ class SiteConditionsFrame(ttk.LabelFrame):
         except (IndexError, ValueError):
             pass
 
+    def _on_hazard_selected(self, *_):
+        name = self._sv_hazard_class.get()
+        for key, hc in NFPA13_HAZARD_CLASSES.items():
+            if hc["name"] == name:
+                self._sv_design_area.set(str(hc["design_area_sqft"]))
+                self._sv_density.set(str(hc["density_gpm_sqft"]))
+                self._sv_hose_stream.set(str(hc["hose_stream_gpm"]))
+                self._hazard_info.config(text=f"Examples: {hc['examples']}")
+                break
+
     def _toggle_enabled(self, *_):
         enabled = self._enabled.get()
+        state = "normal" if enabled else "disabled"
+        self._set_children_state(self._content, state)
         if enabled:
-            self._set_children_state(self._mode_frame, "normal")
-            self._toggle_mode()
-        else:
-            self._set_children_state(self._mode_frame, "disabled")
-            self._set_children_state(self._manual_frame, "disabled")
-            self._set_children_state(self._fields_frame, "disabled")
+            self._toggle_demand_mode()
 
-    def _toggle_mode(self, *_):
+    def _toggle_demand_mode(self, *_):
         if not self._enabled.get():
             return
-        if self._mode.get() == "manual":
-            self._set_children_state(self._manual_frame, "normal")
-            self._set_children_state(self._fields_frame, "disabled")
+        if self._demand_mode.get() == "direct":
+            self._set_children_state(self._direct_frame, "normal")
+            self._set_children_state(self._hazard_frame, "disabled")
         else:
-            self._set_children_state(self._manual_frame, "disabled")
-            self._set_children_state(self._fields_frame, "normal")
+            self._set_children_state(self._direct_frame, "disabled")
+            self._set_children_state(self._hazard_frame, "normal")
 
     def _set_children_state(self, widget, state):
         for child in widget.winfo_children():
@@ -650,75 +836,114 @@ class SiteConditionsFrame(ttk.LabelFrame):
     def is_enabled(self) -> bool:
         return self._enabled.get()
 
-    def get_mode(self) -> str:
-        """Return 'calc' or 'manual'."""
-        return self._mode.get()
+    def get_demand(self) -> SystemDemand:
+        """Build and return a SystemDemand object from current inputs."""
+        # Parse pipe diameter for fittings
+        try:
+            pipe_diam = float(self._sv_pipe_diam.get().strip())
+        except ValueError:
+            pipe_diam = 6.0
 
-    def get_manual_loss(self) -> float:
-        """Return the manual total pressure loss in psi."""
-        val = self._sv_manual_loss.get().strip()
-        if not val:
-            raise ValueError("Total pressure loss (psi) is required in manual mode.")
-        return float(val)
-
-    def get_site(self) -> Optional[SiteConditions]:
-        if not self._enabled.get():
-            return None
-
-        pl = self._sv_pipe_length.get().strip()
-        pd = self._sv_pipe_diam.get().strip()
-        el = self._sv_elevation.get().strip()
-        if not pl:
-            raise ValueError("Pipe length is required for site adjustment.")
-        if not pd:
-            raise ValueError("Pipe diameter is required for site adjustment.")
-        if not el:
-            raise ValueError("Elevation difference is required for site adjustment.")
-
+        # Parse C-factor
         c_str = self._sv_c_factor.get().strip()
         try:
             c_val = float(c_str)
         except ValueError:
-            # Try extracting from label format
             try:
                 c_val = float(c_str.split("(")[1].rstrip(")"))
             except (IndexError, ValueError):
-                raise ValueError(f"Invalid C-factor value: {c_str}")
+                c_val = 120.0
 
-        return SiteConditions(
-            pipe_length_ft=float(pl),
-            pipe_diameter_in=float(pd),
-            elevation_diff_ft=float(el),
+        # Parse hose stream
+        hose_str = self._sv_hose_stream.get().strip()
+        hose = float(hose_str) if hose_str else 0.0
+
+        # Get fittings and devices
+        fittings = self._fittings.get_fittings(pipe_diam)
+        devices = self._devices.get_devices()
+
+        # Base demand object
+        demand = SystemDemand(
+            pipe_length_ft=float(self._sv_pipe_length.get().strip() or "0"),
+            pipe_diameter_in=pipe_diam,
             pipe_c_factor=c_val,
-            fittings=self._fittings.get_fittings(),
-            devices=self._devices.get_devices(),
+            elevation_diff_ft=float(self._sv_elevation.get().strip() or "0"),
+            fittings=fittings,
+            devices=devices,
+            hose_stream_gpm=hose,
         )
 
-    def set_site(self, site: SiteConditions):
-        self._enabled.set(True)
-        self._mode.set("calc")
-        self._sv_pipe_length.set(str(site.pipe_length_ft))
-        self._sv_pipe_diam.set(str(site.pipe_diameter_in))
-        self._sv_elevation.set(str(site.elevation_diff_ft))
-        self._sv_c_factor.set(str(site.pipe_c_factor))
-        self._fittings.set_fittings(site.fittings)
-        self._devices.set_devices(site.devices)
+        # Sprinkler demand
+        mode = self._demand_mode.get()
+        if mode == "direct":
+            flow_str = self._sv_sprinkler_flow.get().strip()
+            pres_str = self._sv_sprinkler_pressure.get().strip()
+            if not flow_str:
+                raise ValueError("Sprinkler flow (GPM) is required.")
+            if not pres_str:
+                raise ValueError("Sprinkler pressure (psi) is required.")
+            demand.sprinkler_flow_gpm = float(flow_str)
+            demand.sprinkler_pressure_psi = float(pres_str)
+        else:
+            name = self._sv_hazard_class.get()
+            for key, hc in NFPA13_HAZARD_CLASSES.items():
+                if hc["name"] == name:
+                    demand.hazard_class = key
+                    break
+            if demand.hazard_class is None:
+                raise ValueError("Please select a hazard classification.")
+            area_str = self._sv_design_area.get().strip()
+            dens_str = self._sv_density.get().strip()
+            pres_str = self._sv_sprinkler_pressure.get().strip()
+            demand.design_area_sqft = float(area_str) if area_str else None
+            demand.density_gpm_sqft = float(dens_str) if dens_str else None
+            demand.sprinkler_pressure_psi = float(pres_str) if pres_str else None
 
-    def set_manual_loss(self, loss_psi: float):
+        return demand
+
+    def set_demand(self, demand: SystemDemand):
+        """Populate form from a SystemDemand object."""
         self._enabled.set(True)
-        self._mode.set("manual")
-        self._sv_manual_loss.set(str(loss_psi))
+        self._sv_pipe_length.set(str(demand.pipe_length_ft))
+        self._sv_pipe_diam.set(str(demand.pipe_diameter_in))
+        self._sv_elevation.set(str(demand.elevation_diff_ft))
+        self._sv_c_factor.set(str(demand.pipe_c_factor))
+        self._sv_hose_stream.set(str(demand.hose_stream_gpm))
+        self._fittings.set_fittings(demand.fittings)
+        self._devices.set_devices(demand.devices)
+
+        if demand.sprinkler_flow_gpm is not None:
+            self._demand_mode.set("direct")
+            self._sv_sprinkler_flow.set(str(demand.sprinkler_flow_gpm))
+            if demand.sprinkler_pressure_psi:
+                self._sv_sprinkler_pressure.set(str(demand.sprinkler_pressure_psi))
+        elif demand.hazard_class:
+            self._demand_mode.set("hazard")
+            hc = NFPA13_HAZARD_CLASSES.get(demand.hazard_class)
+            if hc:
+                self._sv_hazard_class.set(hc["name"])
+            if demand.design_area_sqft:
+                self._sv_design_area.set(str(demand.design_area_sqft))
+            if demand.density_gpm_sqft:
+                self._sv_density.set(str(demand.density_gpm_sqft))
+            if demand.sprinkler_pressure_psi:
+                self._sv_sprinkler_pressure.set(str(demand.sprinkler_pressure_psi))
 
     def clear(self):
         self._enabled.set(False)
-        self._mode.set("calc")
-        self._sv_manual_loss.set("")
-        self._sv_pipe_length.set("")
-        self._sv_pipe_diam.set("")
-        self._sv_elevation.set("")
-        self._sv_c_factor.set("120.0")
+        self._sv_pipe_length.set("0")
+        self._sv_pipe_diam.set("6")
+        self._sv_elevation.set("0")
+        self._sv_c_factor.set("120")
+        self._sv_sprinkler_flow.set("")
+        self._sv_sprinkler_pressure.set("")
+        self._sv_hose_stream.set("100")
+        self._sv_hazard_class.set("")
+        self._sv_design_area.set("")
+        self._sv_density.set("")
         self._fittings.clear()
         self._devices.clear()
+        self._hazard_info.config(text="")
 
 
 # ---------------------------------------------------------------------------
@@ -767,10 +992,17 @@ class ResultsFrame(ttk.LabelFrame):
         self._site_text.pack(fill="both", expand=True)
         self._notebook.add(site_frame, text="Site Losses")
 
+        # Sprinkler Demand tab
+        demand_frame = ttk.Frame(self._notebook)
+        self._demand_text = tk.Text(demand_frame, height=10, wrap="word",
+                                     font=("Consolas", 10), state="disabled",
+                                     bg="#fafafa")
+        self._demand_text.pack(fill="both", expand=True)
+        self._notebook.add(demand_frame, text="Demand Analysis")
+
     def display(self, results: FlowTestResults,
-                adjusted: Optional[AdjustedSupplyResults] = None,
                 residual_target_psi: float = 20.0,
-                adjustment_label: str = "adjusted"):
+                demand_results: Optional[DemandResults] = None):
         # Summary
         self._summary_text.configure(state="normal")
         self._summary_text.delete("1.0", "end")
@@ -789,10 +1021,18 @@ class ResultsFrame(ttk.LabelFrame):
         # Show available flow at the configured residual target
         target_int = int(round(residual_target_psi))
         flow_at_target = results.available_flows.get(target_int, 0)
-        lines.append(f"  Flow @ {target_int} psi (hydrant):  {flow_at_target:,.0f} GPM")
-        if adjusted and target_int in adjusted.adjusted_available_flows:
-            adj_flow = adjusted.adjusted_available_flows[target_int]
-            lines.append(f"  Flow @ {target_int} psi ({adjustment_label}): {adj_flow:,.0f} GPM")
+        lines.append(f"  Flow @ {target_int} psi:  {flow_at_target:,.0f} GPM")
+
+        # Demand analysis summary
+        if demand_results:
+            lines.append("")
+            lines.append("  System Demand Analysis")
+            lines.append(f"  Total Demand:    {demand_results.total_demand_gpm:,.0f} GPM @ {demand_results.total_demand_pressure_psi:.0f} psi")
+            if demand_results.is_adequate is not None:
+                if demand_results.is_adequate:
+                    lines.append(f"  Status:          PASS (+{demand_results.safety_margin_psi:.0f} psi margin)")
+                else:
+                    lines.append(f"  Status:          FAIL ({demand_results.safety_margin_psi:.0f} psi deficit)")
 
         if results.warnings:
             lines.append("")
@@ -809,42 +1049,79 @@ class ResultsFrame(ttk.LabelFrame):
 
         for target in sorted(STANDARD_RESIDUAL_TARGETS):
             raw = results.available_flows.get(target, "")
-            adj_val = ""
-            if adjusted and target in adjusted.adjusted_available_flows:
-                adj_val = f"{adjusted.adjusted_available_flows[target]:,.0f}"
             raw_str = f"{raw:,.0f}" if raw != "" else ""
             tags = ("highlight",) if target == target_int else ()
-            self._flows_tree.insert("", "end", values=(target, raw_str, adj_val), tags=tags)
+            self._flows_tree.insert("", "end", values=(target, raw_str, ""), tags=tags)
 
-        # Site Losses
+        # Site Losses tab - now shows demand curve breakdown
         self._site_text.configure(state="normal")
         self._site_text.delete("1.0", "end")
-        if adjusted:
+        if demand_results:
             slines = []
-            is_manual = (adjusted.elevation_loss_psi == 0.0
-                         and adjusted.friction_loss_at_test_flow_psi == 0.0
-                         and adjusted.device_loss_at_test_flow_psi == 0.0
-                         and adjusted.total_loss_at_test_flow_psi != 0.0)
-            if is_manual:
-                slines.append(f"  Mode:              Manual Entry")
-                slines.append(f"  Total Loss:        {adjusted.total_loss_at_test_flow_psi:>8.2f} psi")
-                slines.append(f"  (constant across all flows)")
-            else:
-                slines.append(f"  Mode:              Site Calculator")
-                slines.append(f"  Elevation Loss:    {adjusted.elevation_loss_psi:>8.2f} psi")
-                slines.append(f"  Pipe Friction:     {adjusted.friction_loss_at_test_flow_psi:>8.2f} psi")
-                slines.append(f"  Device Losses:     {adjusted.device_loss_at_test_flow_psi:>8.2f} psi")
-                slines.append(f"  {'':->38}")
-                slines.append(f"  Total Loss:        {adjusted.total_loss_at_test_flow_psi:>8.2f} psi")
-                slines.append(f"  (at test flow of {results.flow_gpm:,.1f} GPM)")
-            if adjusted.warnings:
-                slines.append("")
-                for w in adjusted.warnings:
-                    slines.append(f"  WARNING: {w}")
+            slines.append("  Loss Breakdown (at total demand flow)")
+            slines.append("")
+            slines.append(f"  Elevation:         {demand_results.elevation_loss_psi:>8.2f} psi")
+            slines.append(f"  Pipe Friction:     {demand_results.pipe_friction_loss_psi:>8.2f} psi")
+            slines.append(f"  Fittings Friction: {demand_results.fittings_friction_loss_psi:>8.2f} psi")
+            slines.append(f"  Device Losses:     {demand_results.device_loss_psi:>8.2f} psi")
+            slines.append(f"  Sprinkler Pressure:{demand_results.sprinkler_pressure_psi:>8.2f} psi")
+            slines.append(f"  {'':->38}")
+            slines.append(f"  Total Required:    {demand_results.total_demand_pressure_psi:>8.2f} psi")
+            slines.append("")
+            slines.append("  3-Point Demand Curve:")
+            slines.append(f"    D1: {demand_results.d1.flow_gpm:>6.0f} GPM @ {demand_results.d1.pressure_psi:>5.1f} psi  ({demand_results.d1.description})")
+            slines.append(f"    D2: {demand_results.d2.flow_gpm:>6.0f} GPM @ {demand_results.d2.pressure_psi:>5.1f} psi  ({demand_results.d2.description})")
+            slines.append(f"    D3: {demand_results.d3.flow_gpm:>6.0f} GPM @ {demand_results.d3.pressure_psi:>5.1f} psi  ({demand_results.d3.description})")
             self._site_text.insert("1.0", "\n".join(slines))
         else:
-            self._site_text.insert("1.0", "  Enable pressure loss adjustment to see losses.")
+            self._site_text.insert("1.0", "  Enable demand analysis to see loss breakdown.")
         self._site_text.configure(state="disabled")
+
+        # Sprinkler Demand
+        self._demand_text.configure(state="normal")
+        self._demand_text.delete("1.0", "end")
+        if demand_results:
+            dlines = []
+            # Header with pass/fail status
+            if demand_results.is_adequate is not None:
+                if demand_results.is_adequate:
+                    dlines.append("  ========== SUPPLY ADEQUATE (PASS) ==========")
+                else:
+                    dlines.append("  ========== SUPPLY INADEQUATE (FAIL) ==========")
+                dlines.append("")
+
+            if demand_results.hazard_name:
+                dlines.append(f"  Hazard Class:      {demand_results.hazard_name}")
+            if demand_results.design_area_sqft > 0:
+                dlines.append(f"  Design Area:       {demand_results.design_area_sqft:,.0f} ft²")
+            if demand_results.density_gpm_sqft > 0:
+                dlines.append(f"  Density:           {demand_results.density_gpm_sqft:.4f} gpm/ft²")
+            dlines.append("")
+            dlines.append(f"  Sprinkler Demand:  {demand_results.sprinkler_demand_gpm:,.0f} GPM")
+            dlines.append(f"  Hose Stream:       {demand_results.hose_stream_gpm:,.0f} GPM")
+            dlines.append(f"  {'':->38}")
+            dlines.append(f"  Total Demand:      {demand_results.total_demand_gpm:,.0f} GPM")
+            dlines.append(f"  Required Pressure: {demand_results.total_demand_pressure_psi:.0f} psi (at D3)")
+            dlines.append("")
+
+            if demand_results.supply_at_demand_flow_psi is not None:
+                dlines.append(f"  Supply @ D3 Flow:  {demand_results.supply_at_demand_flow_psi:.0f} psi")
+                if demand_results.safety_margin_psi is not None:
+                    if demand_results.safety_margin_psi >= 0:
+                        dlines.append(f"  Safety Margin:     +{demand_results.safety_margin_psi:.0f} psi")
+                    else:
+                        dlines.append(f"  Deficit:           {demand_results.safety_margin_psi:.0f} psi")
+
+            if demand_results.warnings:
+                dlines.append("")
+                dlines.append("  WARNINGS:")
+                for w in demand_results.warnings:
+                    dlines.append(f"    {w}")
+
+            self._demand_text.insert("1.0", "\n".join(dlines))
+        else:
+            self._demand_text.insert("1.0", "  Enable demand analysis to see results.")
+        self._demand_text.configure(state="disabled")
 
     def clear(self):
         self._summary_text.configure(state="normal")
@@ -855,6 +1132,9 @@ class ResultsFrame(ttk.LabelFrame):
         self._site_text.configure(state="normal")
         self._site_text.delete("1.0", "end")
         self._site_text.configure(state="disabled")
+        self._demand_text.configure(state="normal")
+        self._demand_text.delete("1.0", "end")
+        self._demand_text.configure(state="disabled")
 
 
 # ---------------------------------------------------------------------------
@@ -996,9 +1276,9 @@ class GraphFrame(ttk.Frame):
             self._manual_limits = (xmin, xmax, ymin, ymax)
         # Re-plot with current data (or just redraw empty)
         if self._last_results is not None:
-            self.plot(self._last_results, self._last_adjusted,
+            self.plot(self._last_results,
                       self._last_residual,
-                      getattr(self, "_last_adj_label", "Adjusted Supply"))
+                      getattr(self, "_last_demand", None))
         else:
             self._draw_empty()
 
@@ -1084,31 +1364,22 @@ class GraphFrame(ttk.Frame):
         return None
 
     def plot(self, results: FlowTestResults,
-             adjusted: Optional[AdjustedSupplyResults] = None,
              residual_target_psi: float = 20.0,
-             adjustment_label: str = "Adjusted Supply"):
+             demand_results: Optional[DemandResults] = None):
         # Remember args for re-plot after axis change
         self._last_results = results
-        self._last_adjusted = adjusted
         self._last_residual = residual_target_psi
-        self._last_adj_label = adjustment_label
+        self._last_demand = demand_results
 
         self._ax.clear()
 
         # Use N^1.85 power scale on x-axis so supply curve is a straight line
         self._ax.set_xscale("n185")
 
-        # Raw supply curve
+        # Supply curve (blue)
         flows = [q for q, p in results.supply_curve]
         pressures = [p for q, p in results.supply_curve]
-        self._ax.plot(flows, pressures, "#1f77b4", linewidth=2, label="Supply Curve (at hydrant)")
-
-        # Adjusted supply curve
-        if adjusted:
-            adj_flows = [q for q, p in adjusted.adjusted_curve]
-            adj_pressures = [p for q, p in adjusted.adjusted_curve]
-            self._ax.plot(adj_flows, adj_pressures, "#d62728", linewidth=2,
-                          label=adjustment_label)
+        self._ax.plot(flows, pressures, "#1f77b4", linewidth=2, label="Supply Curve")
 
         # Static pressure point
         self._ax.plot(0, results.static_pressure_psi, "ko", markersize=8, zorder=5,
@@ -1124,48 +1395,70 @@ class GraphFrame(ttk.Frame):
                          linewidth=1, alpha=0.7,
                          label=f"{residual_target_psi:.0f} psi Residual")
 
-        # Find and plot intersection point(s) at the residual target
-        # Use adjusted curve if available, otherwise raw curve
-        if adjusted:
-            intersect_q = self._find_curve_intersection(
-                adjusted.adjusted_curve, residual_target_psi)
-            marker_color = "#d62728"
-            int_label = "Adjusted"
-        else:
-            intersect_q = self._find_curve_intersection(
-                results.supply_curve, residual_target_psi)
-            marker_color = "#1f77b4"
-            int_label = "Hydrant"
-
+        # Find and plot intersection at residual target
+        intersect_q = self._find_curve_intersection(results.supply_curve, residual_target_psi)
         if intersect_q is not None:
             self._ax.plot(intersect_q, residual_target_psi, "D",
-                          color=marker_color, markersize=10, zorder=6,
+                          color="#1f77b4", markersize=10, zorder=6,
                           markeredgecolor="black", markeredgewidth=1,
-                          label=f"Available ({int_label}): {intersect_q:,.0f} GPM @ {residual_target_psi:.0f} psi")
-            # Dashed drop-lines from the intersection to the axes
-            self._ax.plot([intersect_q, intersect_q],
-                          [0, residual_target_psi],
-                          color=marker_color, linestyle=":", linewidth=1, alpha=0.6)
+                          label=f"Available: {intersect_q:,.0f} GPM @ {residual_target_psi:.0f} psi")
+            self._ax.plot([intersect_q, intersect_q], [0, residual_target_psi],
+                          color="#1f77b4", linestyle=":", linewidth=1, alpha=0.6)
 
-        # Also show raw curve intersection if adjusted is present (secondary)
-        if adjusted:
-            raw_q = self._find_curve_intersection(
-                results.supply_curve, residual_target_psi)
-            if raw_q is not None:
-                self._ax.plot(raw_q, residual_target_psi, "D",
-                              color="#1f77b4", markersize=8, zorder=6,
-                              markeredgecolor="black", markeredgewidth=1,
-                              label=f"Available (Hydrant): {raw_q:,.0f} GPM @ {residual_target_psi:.0f} psi")
+        # 3-point demand curve (green, connects D1 -> D2 -> D3)
+        if demand_results and demand_results.demand_curve:
+            dq = [q for q, p in demand_results.demand_curve]
+            dp = [p for q, p in demand_results.demand_curve]
+
+            # Plot line connecting the 3 points
+            self._ax.plot(dq, dp, "#2ca02c", linewidth=2, linestyle="-",
+                          label="Demand Curve", zorder=4)
+
+            # Plot markers for each demand point with labels
+            for pt in [demand_results.d1, demand_results.d2, demand_results.d3]:
+                marker = "o" if pt.label == "D1" else ("s" if pt.label == "D2" else "^")
+                self._ax.plot(pt.flow_gpm, pt.pressure_psi, marker,
+                              color="#2ca02c", markersize=10, zorder=6,
+                              markeredgecolor="black", markeredgewidth=1)
+                # Label the point
+                self._ax.annotate(
+                    f"{pt.label}: {pt.flow_gpm:,.0f} GPM\n@ {pt.pressure_psi:.0f} psi",
+                    xy=(pt.flow_gpm, pt.pressure_psi),
+                    xytext=(8, 8), textcoords="offset points",
+                    fontsize=8, color="#2ca02c",
+                    bbox=dict(boxstyle="round,pad=0.2", facecolor="white",
+                              edgecolor="#2ca02c", alpha=0.8),
+                    zorder=9)
+
+            # Pass/Fail indicator at D3
+            if demand_results.is_adequate is not None:
+                d3 = demand_results.d3
+                if demand_results.is_adequate:
+                    status = "PASS"
+                    status_color = "#2ca02c"
+                    margin_text = f"+{demand_results.safety_margin_psi:.0f} psi"
+                else:
+                    status = "FAIL"
+                    status_color = "#d62728"
+                    margin_text = f"{demand_results.safety_margin_psi:.0f} psi"
+                self._ax.annotate(
+                    f"{status}\n{margin_text}",
+                    xy=(d3.flow_gpm, d3.pressure_psi),
+                    xytext=(50, -20), textcoords="offset points",
+                    fontsize=12, fontweight="bold", color=status_color,
+                    bbox=dict(boxstyle="round,pad=0.3", facecolor="white",
+                              edgecolor=status_color, alpha=0.9),
+                    arrowprops=dict(arrowstyle="->", color=status_color),
+                    zorder=10)
 
         # Axis limits
         if self._manual_limits:
             self._ax.set_xlim(self._manual_limits[0], self._manual_limits[1])
             self._ax.set_ylim(self._manual_limits[2], self._manual_limits[3])
         else:
-            # Auto-compute: extend x beyond the max curve flow for readability
             max_flow = max(flows)
-            if adjusted:
-                max_flow = max(max_flow, max(adj_flows))
+            if demand_results and demand_results.demand_curve:
+                max_flow = max(max_flow, max(q for q, p in demand_results.demand_curve))
             x_upper = max_flow * 1.1
             nice_bounds = [1000, 1500, 2000, 2500, 3000, 3500, 4000, 5000,
                            6000, 7000, 8000, 10000]
@@ -1176,13 +1469,11 @@ class GraphFrame(ttk.Frame):
             self._ax.set_xlim(0, x_upper)
             self._ax.set_ylim(bottom=0, top=results.static_pressure_psi * 1.15)
 
-        # Dynamic tick selection based on current view range
         self._update_tick_visibility()
 
-        # Formatting
         self._ax.set_xlabel("Flow (GPM)", fontsize=11)
         self._ax.set_ylabel("Pressure (psi)", fontsize=11)
-        self._ax.set_title("N$^{1.85}$ Water Supply Curve", fontsize=13, fontweight="bold")
+        self._ax.set_title("N$^{1.85}$ Water Supply vs Demand", fontsize=13, fontweight="bold")
         self._ax.legend(loc="upper right", fontsize=9, framealpha=0.9)
         self._ax.grid(True, alpha=0.3, which="both")
 
@@ -1226,9 +1517,8 @@ class FireFlowApp(tk.Tk):
         menubar = tk.Menu(self)
 
         file_menu = tk.Menu(menubar, tearoff=0)
-        file_menu.add_command(label="Load Test Data JSON...", command=self._on_load_test_json,
+        file_menu.add_command(label="Load JSON...", command=self._on_load_test_json,
                               accelerator="Ctrl+O")
-        file_menu.add_command(label="Load Site Conditions JSON...", command=self._on_load_site_json)
         file_menu.add_separator()
         file_menu.add_command(label="Save All as JSON...", command=self._on_save_json,
                               accelerator="Ctrl+S")
@@ -1254,9 +1544,6 @@ class FireFlowApp(tk.Tk):
         self._flow_input_frame = FlowTestInputFrame(left_scroll.interior)
         self._flow_input_frame.pack(fill="x", padx=4, pady=(4, 2))
 
-        self._site_frame = SiteConditionsFrame(left_scroll.interior)
-        self._site_frame.pack(fill="x", padx=4, pady=2)
-
         # Minimum residual pressure (AHJ requirement)
         residual_frame = ttk.LabelFrame(left_scroll.interior, text="Minimum Residual Pressure")
         residual_frame.pack(fill="x", padx=4, pady=2)
@@ -1269,6 +1556,10 @@ class FireFlowApp(tk.Tk):
         ttk.Label(residual_frame,
                   text="Minimum allowable pressure per AHJ",
                   font=("Segoe UI", 8), foreground="gray").pack(padx=6, pady=(0, 4), anchor="w")
+
+        # System demand (combined site losses + sprinkler demand)
+        self._demand_frame = SystemDemandFrame(left_scroll.interior)
+        self._demand_frame.pack(fill="x", padx=4, pady=2)
 
         calc_btn = ttk.Button(left_scroll.interior, text="Calculate",
                               command=self._on_calculate)
@@ -1306,26 +1597,6 @@ class FireFlowApp(tk.Tk):
 
         self._current_test_input = test_input
         self._current_results = results
-        self._current_adjusted = None
-
-        adjusted = None
-        adj_label = "Adjusted Supply"
-        if self._site_frame.is_enabled():
-            mode = self._site_frame.get_mode()
-            try:
-                if mode == "manual":
-                    loss = self._site_frame.get_manual_loss()
-                    adjusted = manual_adjust_supply_curve(results, loss)
-                    adj_label = f"Adjusted Supply (-{loss:.0f} psi)"
-                else:
-                    site = self._site_frame.get_site()
-                    if site is not None:
-                        adjusted = adjust_supply_curve(results, site)
-                        adj_label = "Adjusted Supply (at BOR)"
-            except ValueError as e:
-                messagebox.showerror("Site Input Error", str(e))
-                return
-            self._current_adjusted = adjusted
 
         # Parse residual target
         try:
@@ -1333,19 +1604,28 @@ class FireFlowApp(tk.Tk):
         except ValueError:
             residual_target = 20.0
 
-        # Short label for results summary text
-        adj_short = "BOR" if adj_label.endswith("(at BOR)") else "adjusted"
-        self._results_frame.display(results, adjusted,
+        # Process system demand if enabled (includes site losses + sprinkler)
+        demand_results = None
+        if self._demand_frame.is_enabled():
+            try:
+                demand_input = self._demand_frame.get_demand()
+                # Calculate 3-point demand curve and check against supply
+                demand_results = calculate_system_demand(demand_input, results.supply_curve)
+            except ValueError as e:
+                messagebox.showerror("Demand Input Error", str(e))
+                return
+
+        self._results_frame.display(results,
                                     residual_target_psi=residual_target,
-                                    adjustment_label=adj_short)
-        self._graph_frame.plot(results, adjusted,
+                                    demand_results=demand_results)
+        self._graph_frame.plot(results,
                                residual_target_psi=residual_target,
-                               adjustment_label=adj_label)
+                               demand_results=demand_results)
 
         # Show warnings
         all_warnings = results.warnings[:]
-        if adjusted:
-            all_warnings.extend(adjusted.warnings)
+        if demand_results:
+            all_warnings.extend(demand_results.warnings)
         if all_warnings:
             messagebox.showwarning("Analysis Warnings", "\n\n".join(all_warnings))
 
@@ -1363,16 +1643,6 @@ class FireFlowApp(tk.Tk):
             # Detect format
             if "flow_test_input" in data:
                 test = FlowTestInput(**data["flow_test_input"])
-                # Restore adjustment settings
-                adj_mode = data.get("adjustment_mode", "calc")
-                if adj_mode == "manual" and "manual_loss_psi" in data:
-                    self._site_frame.set_manual_loss(data["manual_loss_psi"])
-                elif data.get("site_conditions"):
-                    sc = data["site_conditions"]
-                    fittings = [FittingLoss(**f) for f in sc.pop("fittings", [])]
-                    devices = [DeviceLoss(**d) for d in sc.pop("devices", [])]
-                    site = SiteConditions(**sc, fittings=fittings, devices=devices)
-                    self._site_frame.set_site(site)
             elif "input" in data:
                 test = FlowTestInput(**data["input"])
             else:
@@ -1383,19 +1653,15 @@ class FireFlowApp(tk.Tk):
             # Restore residual target if saved
             if "residual_target_psi" in data:
                 self._sv_residual_target.set(str(data["residual_target_psi"]))
-        except Exception as e:
-            messagebox.showerror("Load Error", str(e))
 
-    def _on_load_site_json(self):
-        path = filedialog.askopenfilename(
-            title="Load Site Conditions",
-            filetypes=[("JSON files", "*.json"), ("All files", "*.*")],
-        )
-        if not path:
-            return
-        try:
-            site = load_site_from_json(Path(path))
-            self._site_frame.set_site(site)
+            # Restore system demand settings if saved
+            if "system_demand" in data:
+                sd = data["system_demand"]
+                # Parse fittings
+                fittings = [StandardFitting(**f) for f in sd.pop("fittings", [])]
+                devices = [DeviceLoss(**d) for d in sd.pop("devices", [])]
+                demand = SystemDemand(**sd, fittings=fittings, devices=devices)
+                self._demand_frame.set_demand(demand)
         except Exception as e:
             messagebox.showerror("Load Error", str(e))
 
@@ -1411,23 +1677,18 @@ class FireFlowApp(tk.Tk):
             test_input = self._flow_input_frame.get_input()
             data: dict = {"flow_test_input": asdict(test_input)}
 
-            if self._site_frame.is_enabled():
-                mode = self._site_frame.get_mode()
-                data["adjustment_mode"] = mode
-                if mode == "manual":
-                    try:
-                        data["manual_loss_psi"] = self._site_frame.get_manual_loss()
-                    except ValueError:
-                        pass
-                else:
-                    site = self._site_frame.get_site()
-                    if site:
-                        data["site_conditions"] = asdict(site)
-
             try:
                 data["residual_target_psi"] = float(self._sv_residual_target.get().strip())
             except ValueError:
                 pass
+
+            # Save system demand settings if enabled
+            if self._demand_frame.is_enabled():
+                try:
+                    demand = self._demand_frame.get_demand()
+                    data["system_demand"] = asdict(demand)
+                except ValueError:
+                    pass
 
             with open(path, "w") as f:
                 json.dump(data, f, indent=2)
