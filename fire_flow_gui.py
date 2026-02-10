@@ -40,6 +40,7 @@ from fire_flow_test import (
     AdjustedSupplyResults,
     analyze_flow_test,
     adjust_supply_curve,
+    manual_adjust_supply_curve,
     calc_pitot_flow,
     load_from_json,
     load_site_from_json,
@@ -514,12 +515,21 @@ class FlowTestInputFrame(ttk.LabelFrame):
 # ---------------------------------------------------------------------------
 
 class SiteConditionsFrame(ttk.LabelFrame):
-    """Input form for site adjustment parameters."""
+    """Input form for site adjustment parameters.
+
+    Supports two modes:
+      - *Calculate*: detailed pipe / elevation / device parameters.
+      - *Manual*: user enters a single total pressure loss (psi).
+    """
 
     def __init__(self, parent, **kw):
-        super().__init__(parent, text="Site Adjustment (Optional)", **kw)
+        super().__init__(parent, text="Pressure Loss Adjustment (Optional)", **kw)
 
         self._enabled = tk.BooleanVar(value=False)
+        # "calc" = detailed calculator, "manual" = flat psi entry
+        self._mode = tk.StringVar(value="calc")
+        self._sv_manual_loss = tk.StringVar()
+
         self._sv_pipe_length = tk.StringVar()
         self._sv_pipe_diam = tk.StringVar()
         self._sv_elevation = tk.StringVar()
@@ -527,16 +537,43 @@ class SiteConditionsFrame(ttk.LabelFrame):
 
         self._build_widgets()
         self._enabled.trace_add("write", self._toggle_enabled)
+        self._mode.trace_add("write", self._toggle_mode)
         self._toggle_enabled()
 
     def _build_widgets(self):
         pad = {"padx": 6, "pady": 2}
 
-        ttk.Checkbutton(self, text="Enable Site Adjustment",
+        ttk.Checkbutton(self, text="Enable Pressure Loss Adjustment",
                          variable=self._enabled).grid(row=0, column=0, columnspan=3, sticky="w", **pad)
 
+        # --- Mode selector ---
+        mode_frame = ttk.Frame(self)
+        mode_frame.grid(row=1, column=0, columnspan=3, sticky="w", padx=16)
+        self._rb_calc = ttk.Radiobutton(mode_frame, text="Calculate from site piping",
+                                         variable=self._mode, value="calc")
+        self._rb_calc.pack(side="left", padx=(0, 12))
+        self._rb_manual = ttk.Radiobutton(mode_frame, text="Manual total loss",
+                                           variable=self._mode, value="manual")
+        self._rb_manual.pack(side="left")
+        self._mode_frame = mode_frame
+
+        # --- Manual loss entry ---
+        self._manual_frame = ttk.Frame(self)
+        self._manual_frame.grid(row=2, column=0, columnspan=3, sticky="ew", padx=16)
+
+        ttk.Label(self._manual_frame, text="Total Pressure Loss:").grid(
+            row=0, column=0, sticky="e", **pad)
+        ttk.Entry(self._manual_frame, textvariable=self._sv_manual_loss,
+                  width=10).grid(row=0, column=1, sticky="w", **pad)
+        ttk.Label(self._manual_frame, text="psi").grid(row=0, column=2, sticky="w")
+        ttk.Label(self._manual_frame,
+                  text="Overall loss between hydrant and point of use",
+                  font=("Segoe UI", 8), foreground="gray").grid(
+            row=1, column=0, columnspan=3, sticky="w", **pad)
+
+        # --- Detailed calculator fields ---
         self._fields_frame = ttk.Frame(self)
-        self._fields_frame.grid(row=1, column=0, columnspan=3, sticky="ew")
+        self._fields_frame.grid(row=3, column=0, columnspan=3, sticky="ew")
 
         row = 0
         for label, sv, unit in [
@@ -583,8 +620,24 @@ class SiteConditionsFrame(ttk.LabelFrame):
             pass
 
     def _toggle_enabled(self, *_):
-        state = "normal" if self._enabled.get() else "disabled"
-        self._set_children_state(self._fields_frame, state)
+        enabled = self._enabled.get()
+        if enabled:
+            self._set_children_state(self._mode_frame, "normal")
+            self._toggle_mode()
+        else:
+            self._set_children_state(self._mode_frame, "disabled")
+            self._set_children_state(self._manual_frame, "disabled")
+            self._set_children_state(self._fields_frame, "disabled")
+
+    def _toggle_mode(self, *_):
+        if not self._enabled.get():
+            return
+        if self._mode.get() == "manual":
+            self._set_children_state(self._manual_frame, "normal")
+            self._set_children_state(self._fields_frame, "disabled")
+        else:
+            self._set_children_state(self._manual_frame, "disabled")
+            self._set_children_state(self._fields_frame, "normal")
 
     def _set_children_state(self, widget, state):
         for child in widget.winfo_children():
@@ -596,6 +649,17 @@ class SiteConditionsFrame(ttk.LabelFrame):
 
     def is_enabled(self) -> bool:
         return self._enabled.get()
+
+    def get_mode(self) -> str:
+        """Return 'calc' or 'manual'."""
+        return self._mode.get()
+
+    def get_manual_loss(self) -> float:
+        """Return the manual total pressure loss in psi."""
+        val = self._sv_manual_loss.get().strip()
+        if not val:
+            raise ValueError("Total pressure loss (psi) is required in manual mode.")
+        return float(val)
 
     def get_site(self) -> Optional[SiteConditions]:
         if not self._enabled.get():
@@ -632,6 +696,7 @@ class SiteConditionsFrame(ttk.LabelFrame):
 
     def set_site(self, site: SiteConditions):
         self._enabled.set(True)
+        self._mode.set("calc")
         self._sv_pipe_length.set(str(site.pipe_length_ft))
         self._sv_pipe_diam.set(str(site.pipe_diameter_in))
         self._sv_elevation.set(str(site.elevation_diff_ft))
@@ -639,8 +704,15 @@ class SiteConditionsFrame(ttk.LabelFrame):
         self._fittings.set_fittings(site.fittings)
         self._devices.set_devices(site.devices)
 
+    def set_manual_loss(self, loss_psi: float):
+        self._enabled.set(True)
+        self._mode.set("manual")
+        self._sv_manual_loss.set(str(loss_psi))
+
     def clear(self):
         self._enabled.set(False)
+        self._mode.set("calc")
+        self._sv_manual_loss.set("")
         self._sv_pipe_length.set("")
         self._sv_pipe_diam.set("")
         self._sv_elevation.set("")
@@ -697,7 +769,8 @@ class ResultsFrame(ttk.LabelFrame):
 
     def display(self, results: FlowTestResults,
                 adjusted: Optional[AdjustedSupplyResults] = None,
-                residual_target_psi: float = 20.0):
+                residual_target_psi: float = 20.0,
+                adjustment_label: str = "adjusted"):
         # Summary
         self._summary_text.configure(state="normal")
         self._summary_text.delete("1.0", "end")
@@ -716,10 +789,10 @@ class ResultsFrame(ttk.LabelFrame):
         # Show available flow at the configured residual target
         target_int = int(round(residual_target_psi))
         flow_at_target = results.available_flows.get(target_int, 0)
-        lines.append(f"  Flow @ {target_int} psi (hydrant): {flow_at_target:,.0f} GPM")
+        lines.append(f"  Flow @ {target_int} psi (hydrant):  {flow_at_target:,.0f} GPM")
         if adjusted and target_int in adjusted.adjusted_available_flows:
             adj_flow = adjusted.adjusted_available_flows[target_int]
-            lines.append(f"  Flow @ {target_int} psi (BOR):     {adj_flow:,.0f} GPM")
+            lines.append(f"  Flow @ {target_int} psi ({adjustment_label}): {adj_flow:,.0f} GPM")
 
         if results.warnings:
             lines.append("")
@@ -748,19 +821,29 @@ class ResultsFrame(ttk.LabelFrame):
         self._site_text.delete("1.0", "end")
         if adjusted:
             slines = []
-            slines.append(f"  Elevation Loss:    {adjusted.elevation_loss_psi:>8.2f} psi")
-            slines.append(f"  Pipe Friction:     {adjusted.friction_loss_at_test_flow_psi:>8.2f} psi")
-            slines.append(f"  Device Losses:     {adjusted.device_loss_at_test_flow_psi:>8.2f} psi")
-            slines.append(f"  {'':->38}")
-            slines.append(f"  Total Loss:        {adjusted.total_loss_at_test_flow_psi:>8.2f} psi")
-            slines.append(f"  (at test flow of {results.flow_gpm:,.1f} GPM)")
+            is_manual = (adjusted.elevation_loss_psi == 0.0
+                         and adjusted.friction_loss_at_test_flow_psi == 0.0
+                         and adjusted.device_loss_at_test_flow_psi == 0.0
+                         and adjusted.total_loss_at_test_flow_psi != 0.0)
+            if is_manual:
+                slines.append(f"  Mode:              Manual Entry")
+                slines.append(f"  Total Loss:        {adjusted.total_loss_at_test_flow_psi:>8.2f} psi")
+                slines.append(f"  (constant across all flows)")
+            else:
+                slines.append(f"  Mode:              Site Calculator")
+                slines.append(f"  Elevation Loss:    {adjusted.elevation_loss_psi:>8.2f} psi")
+                slines.append(f"  Pipe Friction:     {adjusted.friction_loss_at_test_flow_psi:>8.2f} psi")
+                slines.append(f"  Device Losses:     {adjusted.device_loss_at_test_flow_psi:>8.2f} psi")
+                slines.append(f"  {'':->38}")
+                slines.append(f"  Total Loss:        {adjusted.total_loss_at_test_flow_psi:>8.2f} psi")
+                slines.append(f"  (at test flow of {results.flow_gpm:,.1f} GPM)")
             if adjusted.warnings:
                 slines.append("")
                 for w in adjusted.warnings:
                     slines.append(f"  WARNING: {w}")
             self._site_text.insert("1.0", "\n".join(slines))
         else:
-            self._site_text.insert("1.0", "  Enable site adjustment to see losses.")
+            self._site_text.insert("1.0", "  Enable pressure loss adjustment to see losses.")
         self._site_text.configure(state="disabled")
 
     def clear(self):
@@ -914,7 +997,8 @@ class GraphFrame(ttk.Frame):
         # Re-plot with current data (or just redraw empty)
         if self._last_results is not None:
             self.plot(self._last_results, self._last_adjusted,
-                      self._last_residual)
+                      self._last_residual,
+                      getattr(self, "_last_adj_label", "Adjusted Supply"))
         else:
             self._draw_empty()
 
@@ -1001,11 +1085,13 @@ class GraphFrame(ttk.Frame):
 
     def plot(self, results: FlowTestResults,
              adjusted: Optional[AdjustedSupplyResults] = None,
-             residual_target_psi: float = 20.0):
+             residual_target_psi: float = 20.0,
+             adjustment_label: str = "Adjusted Supply"):
         # Remember args for re-plot after axis change
         self._last_results = results
         self._last_adjusted = adjusted
         self._last_residual = residual_target_psi
+        self._last_adj_label = adjustment_label
 
         self._ax.clear()
 
@@ -1022,7 +1108,7 @@ class GraphFrame(ttk.Frame):
             adj_flows = [q for q, p in adjusted.adjusted_curve]
             adj_pressures = [p for q, p in adjusted.adjusted_curve]
             self._ax.plot(adj_flows, adj_pressures, "#d62728", linewidth=2,
-                          label="Adjusted Supply (at BOR)")
+                          label=adjustment_label)
 
         # Static pressure point
         self._ax.plot(0, results.static_pressure_psi, "ko", markersize=8, zorder=5,
@@ -1044,18 +1130,18 @@ class GraphFrame(ttk.Frame):
             intersect_q = self._find_curve_intersection(
                 adjusted.adjusted_curve, residual_target_psi)
             marker_color = "#d62728"
-            curve_label = "BOR"
+            int_label = "Adjusted"
         else:
             intersect_q = self._find_curve_intersection(
                 results.supply_curve, residual_target_psi)
             marker_color = "#1f77b4"
-            curve_label = "Hydrant"
+            int_label = "Hydrant"
 
         if intersect_q is not None:
             self._ax.plot(intersect_q, residual_target_psi, "D",
                           color=marker_color, markersize=10, zorder=6,
                           markeredgecolor="black", markeredgewidth=1,
-                          label=f"Available ({curve_label}): {intersect_q:,.0f} GPM @ {residual_target_psi:.0f} psi")
+                          label=f"Available ({int_label}): {intersect_q:,.0f} GPM @ {residual_target_psi:.0f} psi")
             # Dashed drop-lines from the intersection to the axes
             self._ax.plot([intersect_q, intersect_q],
                           [0, residual_target_psi],
@@ -1223,15 +1309,23 @@ class FireFlowApp(tk.Tk):
         self._current_adjusted = None
 
         adjusted = None
+        adj_label = "Adjusted Supply"
         if self._site_frame.is_enabled():
+            mode = self._site_frame.get_mode()
             try:
-                site = self._site_frame.get_site()
+                if mode == "manual":
+                    loss = self._site_frame.get_manual_loss()
+                    adjusted = manual_adjust_supply_curve(results, loss)
+                    adj_label = f"Adjusted Supply (-{loss:.0f} psi)"
+                else:
+                    site = self._site_frame.get_site()
+                    if site is not None:
+                        adjusted = adjust_supply_curve(results, site)
+                        adj_label = "Adjusted Supply (at BOR)"
             except ValueError as e:
                 messagebox.showerror("Site Input Error", str(e))
                 return
-            if site is not None:
-                adjusted = adjust_supply_curve(results, site)
-                self._current_adjusted = adjusted
+            self._current_adjusted = adjusted
 
         # Parse residual target
         try:
@@ -1239,9 +1333,14 @@ class FireFlowApp(tk.Tk):
         except ValueError:
             residual_target = 20.0
 
+        # Short label for results summary text
+        adj_short = "BOR" if adj_label.endswith("(at BOR)") else "adjusted"
         self._results_frame.display(results, adjusted,
-                                        residual_target_psi=residual_target)
-        self._graph_frame.plot(results, adjusted, residual_target_psi=residual_target)
+                                    residual_target_psi=residual_target,
+                                    adjustment_label=adj_short)
+        self._graph_frame.plot(results, adjusted,
+                               residual_target_psi=residual_target,
+                               adjustment_label=adj_label)
 
         # Show warnings
         all_warnings = results.warnings[:]
@@ -1264,7 +1363,11 @@ class FireFlowApp(tk.Tk):
             # Detect format
             if "flow_test_input" in data:
                 test = FlowTestInput(**data["flow_test_input"])
-                if data.get("site_conditions"):
+                # Restore adjustment settings
+                adj_mode = data.get("adjustment_mode", "calc")
+                if adj_mode == "manual" and "manual_loss_psi" in data:
+                    self._site_frame.set_manual_loss(data["manual_loss_psi"])
+                elif data.get("site_conditions"):
                     sc = data["site_conditions"]
                     fittings = [FittingLoss(**f) for f in sc.pop("fittings", [])]
                     devices = [DeviceLoss(**d) for d in sc.pop("devices", [])]
@@ -1309,9 +1412,17 @@ class FireFlowApp(tk.Tk):
             data: dict = {"flow_test_input": asdict(test_input)}
 
             if self._site_frame.is_enabled():
-                site = self._site_frame.get_site()
-                if site:
-                    data["site_conditions"] = asdict(site)
+                mode = self._site_frame.get_mode()
+                data["adjustment_mode"] = mode
+                if mode == "manual":
+                    try:
+                        data["manual_loss_psi"] = self._site_frame.get_manual_loss()
+                    except ValueError:
+                        pass
+                else:
+                    site = self._site_frame.get_site()
+                    if site:
+                        data["site_conditions"] = asdict(site)
 
             try:
                 data["residual_target_psi"] = float(self._sv_residual_target.get().strip())

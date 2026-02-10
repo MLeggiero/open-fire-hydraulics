@@ -446,6 +446,75 @@ def adjust_supply_curve(
     )
 
 
+def manual_adjust_supply_curve(
+    flow_test_results: FlowTestResults,
+    total_loss_psi: float,
+) -> AdjustedSupplyResults:
+    """Adjust the hydrant supply curve using a user-provided flat pressure loss.
+
+    Subtracts a constant *total_loss_psi* from every point on the raw supply
+    curve. This is appropriate when the user has already calculated (or
+    measured) the overall pressure drop between the hydrant and the point of
+    use and does not need the detailed pipe/elevation/device breakdown.
+    """
+    warnings: list[str] = []
+    raw_curve = flow_test_results.supply_curve
+
+    if total_loss_psi >= flow_test_results.static_pressure_psi:
+        warnings.append(
+            f"Manual loss ({total_loss_psi:.1f} psi) exceeds static pressure "
+            f"({flow_test_results.static_pressure_psi:.1f} psi). "
+            f"Water cannot reach the point of use without a fire pump."
+        )
+
+    # Build adjusted curve -- simple flat offset
+    adjusted_curve: list[tuple[float, float]] = []
+    for q, p in raw_curve:
+        p_adj = p - total_loss_psi
+        if p_adj < 0:
+            p_adj = 0.0
+        adjusted_curve.append((q, p_adj))
+
+    # Compute adjusted available flows via linear interpolation
+    adjusted_available: dict[int, float] = {}
+    for target in STANDARD_RESIDUAL_TARGETS:
+        target_f = float(target)
+        if not adjusted_curve:
+            continue
+        adj_static = adjusted_curve[0][1]
+        if target_f >= adj_static:
+            continue
+        for j in range(1, len(adjusted_curve)):
+            q_prev, p_prev = adjusted_curve[j - 1]
+            q_curr, p_curr = adjusted_curve[j]
+            if p_prev >= target_f >= p_curr:
+                if p_prev == p_curr:
+                    q_interp = q_curr
+                else:
+                    frac = (p_prev - target_f) / (p_prev - p_curr)
+                    q_interp = q_prev + frac * (q_curr - q_prev)
+                adjusted_available[target] = round_flow(q_interp)
+                break
+
+    # Build a minimal SiteConditions for the result object
+    dummy_site = SiteConditions(
+        pipe_length_ft=0.0,
+        pipe_diameter_in=0.0,
+        elevation_diff_ft=0.0,
+    )
+
+    return AdjustedSupplyResults(
+        site=dummy_site,
+        elevation_loss_psi=0.0,
+        friction_loss_at_test_flow_psi=0.0,
+        device_loss_at_test_flow_psi=0.0,
+        total_loss_at_test_flow_psi=round(total_loss_psi, 2),
+        adjusted_curve=adjusted_curve,
+        adjusted_available_flows=adjusted_available,
+        warnings=warnings,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Main analysis function
 # ---------------------------------------------------------------------------
@@ -509,8 +578,8 @@ def analyze_flow_test(test: FlowTestInput) -> FlowTestResults:
 
     if drop_pct < 10:
         warnings.append(
-            f"Pressure drop is only {drop_pct:.1f}% -- AWWA recommends at least "
-            f"10 psi drop; NFPA 291 recommends at least 25%. "
+            f"Pressure drop from hydrant flow test is only {drop_pct:.1f}% -- AWWA recommends at least "
+            f"10 psi drop; NFPA 291 recommends at least a 25% drop from static to residual. "
             f"Results may be unreliable. Consider flowing additional hydrants."
         )
     elif drop_pct < 25:

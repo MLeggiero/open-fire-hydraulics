@@ -49,12 +49,15 @@ python fire_flow_test.py --csv tests.csv           # batch from CSV
 - **System K-factor** calculation for quick flow estimation
 - **Supply curve generation**: 50-point (flow, pressure) curve from static down
   to 0 psi residual
-- **Site adjustment**: adjusts the hydrant supply curve to the building base of
-  riser (BOR) accounting for:
-  - Elevation difference (0.433 psi/ft)
-  - Pipe friction loss (Hazen-Williams: variable C-factor, any diameter/length)
-  - Fitting equivalent lengths
-  - Device losses (fixed psi or Cv-based)
+- **Pressure loss adjustment** with two modes:
+  - *Site calculator*: adjusts the hydrant supply curve to the building base of
+    riser (BOR) using elevation difference (0.433 psi/ft), pipe friction loss
+    (Hazen-Williams: variable C-factor, any diameter/length), fitting equivalent
+    lengths, and device losses (fixed psi or Cv-based).
+  - *Manual entry*: enter a single total pressure loss (psi) when you have
+    already calculated or measured the overall drop between the hydrant and the
+    point of use. The flat loss is subtracted from every point on the supply
+    curve.
 - **Export**: JSON results with full metadata, CSV supply curve points
 
 ### GUI (fire_flow_gui.py)
@@ -70,8 +73,12 @@ python fire_flow_test.py --csv tests.csv           # batch from CSV
   required by the Authority Having Jurisdiction (default 20 psi). The graph
   draws a reference line and marks the intersection point where the supply
   curve crosses this threshold.
-- **Site adjustment panel**: enter pipe geometry, elevation, C-factor, fittings,
-  and devices. The adjusted supply curve (red) overlays the raw hydrant curve
+- **Pressure loss adjustment**: choose between two modes via radio buttons:
+  - *Calculate from site piping*: enter pipe geometry, elevation, C-factor,
+    fittings, and devices for a detailed loss calculation.
+  - *Manual total loss*: enter a single psi value when you already know the
+    overall system pressure drop.
+  Either mode draws the adjusted supply curve (red) over the raw hydrant curve
   (blue) with both intersection points labeled.
 - **Live pitot preview**: when using the pitot method, computed flow updates in
   real time as you enter pitot pressure and outlet parameters.
@@ -178,7 +185,19 @@ Saves everything needed to reload the session:
 ```json
 {
   "flow_test_input": { ... },
+  "adjustment_mode": "calc",
   "site_conditions": { ... },
+  "residual_target_psi": 20.0
+}
+```
+
+When using manual loss mode:
+
+```json
+{
+  "flow_test_input": { ... },
+  "adjustment_mode": "manual",
+  "manual_loss_psi": 15.0,
   "residual_target_psi": 20.0
 }
 ```
