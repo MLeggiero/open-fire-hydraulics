@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python:*)",
+      "Bash(del sample_input.json sample_output.json sample_curve.csv)",
+      "Bash(pip install:*)"
+    ]
+  }
+}
