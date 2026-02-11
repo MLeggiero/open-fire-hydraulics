@@ -1,6 +1,6 @@
 # Standards Compliance
 
-This document describes the fire protection engineering standards that this software implements and how compliance is achieved in the codebase.
+This document describes the fire protection engineering standards that this software implements.
 
 ## NFPA 291 — Fire Flow Testing and Marking of Hydrants
 
