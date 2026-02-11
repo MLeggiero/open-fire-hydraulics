@@ -1020,10 +1020,11 @@ def calculate_system_demand(
     total_losses_d2 = elev_d2 + pipe_d2 + fittings_d2 + device_d2
     d2_pressure = total_losses_d2 + sprinkler_pressure
 
-    # D3: Losses at total flow (sprinkler + hose)
-    elev_d3, pipe_d3, fittings_d3, device_d3 = calc_total_demand_losses(demand, total_flow)
-    total_losses_d3 = elev_d3 + pipe_d3 + fittings_d3 + device_d3
-    d3_pressure = total_losses_d3 + sprinkler_pressure
+    # D3: Hose stream is added as horizontal extension from D2
+    # Hose streams typically come from FDC or standpipes at the same pressure point,
+    # not through the building piping, so they don't add friction losses.
+    # D3 = same pressure as D2, just more flow.
+    d3_pressure = d2_pressure
 
     # Create the three demand points
     d1 = DemandPoint(
@@ -1042,7 +1043,7 @@ def calculate_system_demand(
         label="D3",
         flow_gpm=round(total_flow, 1),
         pressure_psi=round(d3_pressure, 1),
-        description="Total demand (sprinkler + hose)",
+        description="Total demand (+ hose stream)",
     )
 
     # Demand curve is just the three points
@@ -1097,10 +1098,10 @@ def calculate_system_demand(
         sprinkler_demand_gpm=round(sprinkler_flow, 1),
         hose_stream_gpm=round(hose_stream, 1),
         total_demand_gpm=round(total_flow, 1),
-        elevation_loss_psi=round(elev_d3, 2),
-        pipe_friction_loss_psi=round(pipe_d3, 2),
-        fittings_friction_loss_psi=round(fittings_d3, 2),
-        device_loss_psi=round(device_d3, 2),
+        elevation_loss_psi=round(elev_d2, 2),
+        pipe_friction_loss_psi=round(pipe_d2, 2),
+        fittings_friction_loss_psi=round(fittings_d2, 2),
+        device_loss_psi=round(device_d2, 2),
         sprinkler_pressure_psi=round(sprinkler_pressure, 1),
         total_demand_pressure_psi=round(d3_pressure, 1),
         d1=d1,
