@@ -43,7 +43,7 @@ PIPE_MATERIALS: dict[str, PipeMaterial] = {
     ),
     "cement_lined_ductile_iron": PipeMaterial(
         name="Cement-Lined Ductile Iron",
-        c_factor=140.0,
+        c_factor=120.0,
         description="Ductile iron with cement mortar lining - water mains, fire mains",
     ),
     "new_steel": PipeMaterial(
@@ -83,7 +83,7 @@ PIPE_MATERIALS: dict[str, PipeMaterial] = {
     ),
     "stainless_steel": PipeMaterial(
         name="Stainless Steel",
-        c_factor=140.0,
+        c_factor=150.0,
         description="Stainless steel - clean room, food processing, corrosive environments",
     ),
 }
