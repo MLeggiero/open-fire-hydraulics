@@ -699,11 +699,11 @@ def calculate_sprinkler_demand(demand: SprinklerDemand) -> DemandResults:
     elif hazard_class is not None and hazard_class in NFPA13_HAZARD_CLASSES:
         # Hazard-based calculation
         hc = NFPA13_HAZARD_CLASSES[hazard_class]
-        hazard_name = hc["name"]
+        hazard_name = hc.name
 
-        density = demand.density_gpm_sqft if demand.density_gpm_sqft else hc["density_gpm_sqft"]
-        area = demand.design_area_sqft if demand.design_area_sqft else hc["design_area_sqft"]
-        hose_stream = demand.hose_stream_gpm if demand.hose_stream_gpm is not None else hc["hose_stream_gpm"]
+        density = demand.density_gpm_sqft if demand.density_gpm_sqft else hc.density_gpm_sqft
+        area = demand.design_area_sqft if demand.design_area_sqft else hc.design_area_sqft
+        hose_stream = demand.hose_stream_gpm if demand.hose_stream_gpm is not None else hc.hose_stream_gpm
 
         sprinkler_demand = density * area
 
@@ -989,9 +989,9 @@ def calculate_system_demand(
     elif hazard_class is not None and hazard_class in NFPA13_HAZARD_CLASSES:
         # Hazard-based calculation
         hc = NFPA13_HAZARD_CLASSES[hazard_class]
-        hazard_name = hc["name"]
-        density = demand.density_gpm_sqft if demand.density_gpm_sqft else hc["density_gpm_sqft"]
-        area = demand.design_area_sqft if demand.design_area_sqft else hc["design_area_sqft"]
+        hazard_name = hc.name
+        density = demand.density_gpm_sqft if demand.density_gpm_sqft else hc.density_gpm_sqft
+        area = demand.design_area_sqft if demand.design_area_sqft else hc.design_area_sqft
         sprinkler_flow = density * area
 
         if demand.sprinkler_pressure_psi is not None:

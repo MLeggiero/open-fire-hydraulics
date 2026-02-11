@@ -56,6 +56,7 @@ from fire_flow_test import (
     STANDARD_PIPE_SIZES,
 )
 from data.materials import PIPE_MATERIALS, get_material_name
+from data.hazards import SPRINKLER_K_FACTORS
 
 
 # ---------------------------------------------------------------------------
@@ -461,11 +462,14 @@ class PipeSegmentWidget(ttk.LabelFrame):
 
         # Row 2: Material, Elevation
         ttk.Label(props_frame, text="Material:").grid(row=1, column=0, sticky="e", **pad)
-        mat_labels = [f"{mat.name}" for mat in PIPE_MATERIALS.values()]
-        mat_cb = ttk.Combobox(props_frame, textvariable=self._sv_material,
-                               values=list(PIPE_MATERIALS.keys()), width=20)
-        mat_cb.grid(row=1, column=1, columnspan=3, sticky="w", **pad)
-        mat_cb.bind("<<ComboboxSelected>>", self._on_material_selected)
+        # Show human-readable names with C-factors
+        mat_labels = [f"{mat.name} (C={mat.c_factor:.0f})" for mat in PIPE_MATERIALS.values()]
+        self._mat_cb = ttk.Combobox(props_frame, textvariable=self._sv_material,
+                                     values=mat_labels, width=28)
+        self._mat_cb.grid(row=1, column=1, columnspan=3, sticky="w", **pad)
+        self._mat_cb.bind("<<ComboboxSelected>>", self._on_material_selected)
+        # Set default to display format
+        self._sv_material.set(f"{PIPE_MATERIALS['new_steel'].name} (C={PIPE_MATERIALS['new_steel'].c_factor:.0f})")
 
         ttk.Label(props_frame, text="Elev:").grid(row=1, column=4, sticky="e", **pad)
         ttk.Entry(props_frame, textvariable=self._sv_elevation, width=6).grid(row=1, column=5, sticky="w", **pad)
@@ -495,6 +499,28 @@ class PipeSegmentWidget(ttk.LabelFrame):
         # Could display C-factor info here
         pass
 
+    def _material_display_to_key(self, display: str) -> str:
+        """Convert display format 'Name (C=xxx)' back to material key."""
+        # Check each material for a matching display string
+        for key, mat in PIPE_MATERIALS.items():
+            expected = f"{mat.name} (C={mat.c_factor:.0f})"
+            if display == expected:
+                return key
+        # Fallback: try to match by name prefix
+        for key, mat in PIPE_MATERIALS.items():
+            if display.startswith(mat.name):
+                return key
+        return "new_steel"
+
+    def _material_key_to_display(self, key: str) -> str:
+        """Convert material key to display format 'Name (C=xxx)'."""
+        if key in PIPE_MATERIALS:
+            mat = PIPE_MATERIALS[key]
+            return f"{mat.name} (C={mat.c_factor:.0f})"
+        # Default to new_steel display
+        mat = PIPE_MATERIALS["new_steel"]
+        return f"{mat.name} (C={mat.c_factor:.0f})"
+
     def get_segment(self) -> PipeSegment:
         """Build and return a PipeSegment from current inputs."""
         try:
@@ -502,9 +528,9 @@ class PipeSegmentWidget(ttk.LabelFrame):
         except ValueError:
             pipe_diam = 6.0
 
-        material_key = self._sv_material.get().strip()
-        if material_key not in PIPE_MATERIALS:
-            material_key = "new_steel"
+        # Convert display format back to material key
+        material_display = self._sv_material.get().strip()
+        material_key = self._material_display_to_key(material_display)
 
         return PipeSegment(
             name=self._sv_name.get().strip(),
@@ -521,7 +547,8 @@ class PipeSegmentWidget(ttk.LabelFrame):
         self._sv_name.set(seg.name or f"Segment {self._segment_index + 1}")
         self._sv_length.set(str(seg.pipe_length_ft))
         self._sv_diameter.set(str(seg.pipe_diameter_in))
-        self._sv_material.set(seg.material)
+        # Convert material key to display format
+        self._sv_material.set(self._material_key_to_display(seg.material))
         self._sv_elevation.set(str(seg.elevation_diff_ft))
         self._fittings.set_fittings(seg.fittings)
         self._devices.set_devices(seg.devices)
@@ -845,11 +872,21 @@ class SystemDemandFrame(ttk.LabelFrame):
         self._sv_design_area = tk.StringVar()
         self._sv_density = tk.StringVar()
 
+        # Sprinkler calculator vars (for auto-calculating pressure)
+        self._auto_calc_pressure = tk.BooleanVar(value=False)
+        self._sv_sprinkler_k = tk.StringVar(value="5.6")
+        self._sv_sprinkler_spacing = tk.StringVar(value="130")  # sq ft per sprinkler
+        self._sv_calc_preview = tk.StringVar(value="")
+
         self._build_widgets()
         self._enabled.trace_add("write", self._toggle_enabled)
         self._demand_mode.trace_add("write", self._toggle_demand_mode)
         self._piping_mode.trace_add("write", self._toggle_piping_mode)
         self._sv_hazard_class.trace_add("write", self._on_hazard_selected)
+        self._auto_calc_pressure.trace_add("write", self._toggle_auto_calc)
+        # Trace for auto-calculation updates
+        for sv in (self._sv_density, self._sv_sprinkler_k, self._sv_sprinkler_spacing):
+            sv.trace_add("write", self._update_pressure_calc)
         self._toggle_enabled()
 
     def _build_widgets(self):
@@ -960,7 +997,7 @@ class SystemDemandFrame(ttk.LabelFrame):
         self._hazard_frame.grid(row=row, column=0, columnspan=3, sticky="ew", padx=8)
         hrow = 0
         ttk.Label(self._hazard_frame, text="Hazard Class:").grid(row=hrow, column=0, sticky="e", **pad)
-        hazard_labels = [hc["name"] for hc in NFPA13_HAZARD_CLASSES.values()]
+        hazard_labels = [hc.name for hc in NFPA13_HAZARD_CLASSES.values()]
         self._hazard_combo = ttk.Combobox(self._hazard_frame, textvariable=self._sv_hazard_class,
                                            values=hazard_labels, state="readonly", width=22)
         self._hazard_combo.grid(row=hrow, column=1, columnspan=2, sticky="w", **pad)
@@ -979,10 +1016,41 @@ class SystemDemandFrame(ttk.LabelFrame):
             row=hrow, column=1, sticky="w", **pad)
         ttk.Label(self._hazard_frame, text="gpm/ft²").grid(row=hrow, column=2, sticky="w")
         hrow += 1
-        ttk.Label(self._hazard_frame, text="Sprinkler Pressure:").grid(row=hrow, column=0, sticky="e", **pad)
-        ttk.Entry(self._hazard_frame, textvariable=self._sv_sprinkler_pressure, width=8).grid(
-            row=hrow, column=1, sticky="w", **pad)
-        ttk.Label(self._hazard_frame, text="psi").grid(row=hrow, column=2, sticky="w")
+
+        # Auto-calculate pressure section
+        ttk.Checkbutton(self._hazard_frame, text="Calculate pressure from K & spacing",
+                        variable=self._auto_calc_pressure).grid(
+            row=hrow, column=0, columnspan=3, sticky="w", **pad)
+        hrow += 1
+
+        # K-factor and spacing (for auto-calc)
+        self._calc_frame = ttk.Frame(self._hazard_frame)
+        self._calc_frame.grid(row=hrow, column=0, columnspan=3, sticky="ew", padx=12)
+        crow = 0
+        ttk.Label(self._calc_frame, text="Sprinkler K:").grid(row=crow, column=0, sticky="e", **pad)
+        k_labels = [f"{s.name} (K={s.k_factor})" for s in SPRINKLER_K_FACTORS.values()]
+        self._k_combo = ttk.Combobox(self._calc_frame, textvariable=self._sv_sprinkler_k,
+                                      values=k_labels, width=22)
+        self._k_combo.grid(row=crow, column=1, columnspan=2, sticky="w", **pad)
+        self._k_combo.bind("<<ComboboxSelected>>", self._on_k_selected)
+        crow += 1
+        ttk.Label(self._calc_frame, text="Spacing:").grid(row=crow, column=0, sticky="e", **pad)
+        ttk.Entry(self._calc_frame, textvariable=self._sv_sprinkler_spacing, width=8).grid(
+            row=crow, column=1, sticky="w", **pad)
+        ttk.Label(self._calc_frame, text="ft²/sprinkler").grid(row=crow, column=2, sticky="w")
+        crow += 1
+        self._calc_preview = ttk.Label(self._calc_frame, textvariable=self._sv_calc_preview,
+                                        font=("Segoe UI", 8), foreground="#2ca02c")
+        self._calc_preview.grid(row=crow, column=0, columnspan=3, sticky="w", **pad)
+        hrow += 1
+
+        # Manual pressure entry (shown when not auto-calculating)
+        self._pressure_frame = ttk.Frame(self._hazard_frame)
+        self._pressure_frame.grid(row=hrow, column=0, columnspan=3, sticky="ew")
+        ttk.Label(self._pressure_frame, text="Sprinkler Pressure:").grid(row=0, column=0, sticky="e", **pad)
+        ttk.Entry(self._pressure_frame, textvariable=self._sv_sprinkler_pressure, width=8).grid(
+            row=0, column=1, sticky="w", **pad)
+        ttk.Label(self._pressure_frame, text="psi").grid(row=0, column=2, sticky="w")
         row += 1
 
         # Hose stream (always visible when enabled)
@@ -1007,12 +1075,82 @@ class SystemDemandFrame(ttk.LabelFrame):
     def _on_hazard_selected(self, *_):
         name = self._sv_hazard_class.get()
         for key, hc in NFPA13_HAZARD_CLASSES.items():
-            if hc["name"] == name:
-                self._sv_design_area.set(str(hc["design_area_sqft"]))
-                self._sv_density.set(str(hc["density_gpm_sqft"]))
-                self._sv_hose_stream.set(str(hc["hose_stream_gpm"]))
-                self._hazard_info.config(text=f"Examples: {hc['examples']}")
+            if hc.name == name:
+                self._sv_design_area.set(str(hc.design_area_sqft))
+                self._sv_density.set(str(hc.density_gpm_sqft))
+                self._sv_hose_stream.set(str(hc.hose_stream_gpm))
+                self._hazard_info.config(text=f"Examples: {hc.examples}")
+                self._update_pressure_calc()
                 break
+
+    def _on_k_selected(self, _):
+        """Parse K-factor from combobox selection like 'Standard K-5.6 (K=5.6)'."""
+        text = self._sv_sprinkler_k.get()
+        try:
+            # Extract K value from format "Name (K=X.X)"
+            k_val = text.split("K=")[1].rstrip(")")
+            self._sv_sprinkler_k.set(k_val)
+        except (IndexError, ValueError):
+            pass
+        self._update_pressure_calc()
+
+    def _toggle_auto_calc(self, *_):
+        """Toggle visibility of K-factor/spacing entry vs manual pressure entry."""
+        if not self._enabled.get() or self._demand_mode.get() != "hazard":
+            return
+        if self._auto_calc_pressure.get():
+            self._calc_frame.grid()
+            self._pressure_frame.grid_remove()
+            self._set_children_state(self._calc_frame, "normal")
+            self._update_pressure_calc()
+        else:
+            self._calc_frame.grid_remove()
+            self._pressure_frame.grid()
+            self._set_children_state(self._pressure_frame, "normal")
+            self._sv_calc_preview.set("")
+
+    def _update_pressure_calc(self, *_):
+        """Calculate sprinkler pressure from density, K-factor, and spacing."""
+        if not self._auto_calc_pressure.get():
+            return
+        try:
+            density = float(self._sv_density.get().strip())
+            k_str = self._sv_sprinkler_k.get().strip()
+            # Handle both raw number and "Name (K=X)" format
+            if "K=" in k_str:
+                k_factor = float(k_str.split("K=")[1].rstrip(")"))
+            else:
+                k_factor = float(k_str)
+            spacing = float(self._sv_sprinkler_spacing.get().strip())
+
+            if k_factor <= 0 or spacing <= 0:
+                self._sv_calc_preview.set("")
+                return
+
+            # Flow per sprinkler = density * spacing
+            flow_per_sprinkler = density * spacing
+            # Pressure = (Q / K)^2
+            pressure = (flow_per_sprinkler / k_factor) ** 2
+            # Number of sprinklers in design area
+            design_area_str = self._sv_design_area.get().strip()
+            if design_area_str:
+                design_area = float(design_area_str)
+                num_sprinklers = int(design_area / spacing)
+                self._sv_calc_preview.set(
+                    f"{flow_per_sprinkler:.1f} GPM/head × {num_sprinklers} heads = "
+                    f"{flow_per_sprinkler * num_sprinklers:.0f} GPM total\n"
+                    f"Min pressure: {pressure:.1f} psi"
+                )
+            else:
+                self._sv_calc_preview.set(
+                    f"{flow_per_sprinkler:.1f} GPM/head @ {pressure:.1f} psi"
+                )
+
+            # Update the pressure field
+            self._sv_sprinkler_pressure.set(f"{pressure:.1f}")
+
+        except (ValueError, ZeroDivisionError):
+            self._sv_calc_preview.set("")
 
     def _toggle_enabled(self, *_):
         enabled = self._enabled.get()
@@ -1031,6 +1169,7 @@ class SystemDemandFrame(ttk.LabelFrame):
         else:
             self._set_children_state(self._direct_frame, "disabled")
             self._set_children_state(self._hazard_frame, "normal")
+            self._toggle_auto_calc()
 
     def _toggle_piping_mode(self, *_):
         if not self._enabled.get():
@@ -1112,7 +1251,7 @@ class SystemDemandFrame(ttk.LabelFrame):
         else:
             name = self._sv_hazard_class.get()
             for key, hc in NFPA13_HAZARD_CLASSES.items():
-                if hc["name"] == name:
+                if hc.name == name:
                     demand.hazard_class = key
                     break
             if demand.hazard_class is None:
@@ -1154,7 +1293,7 @@ class SystemDemandFrame(ttk.LabelFrame):
             self._demand_mode.set("hazard")
             hc = NFPA13_HAZARD_CLASSES.get(demand.hazard_class)
             if hc:
-                self._sv_hazard_class.set(hc["name"])
+                self._sv_hazard_class.set(hc.name)
             if demand.design_area_sqft:
                 self._sv_design_area.set(str(demand.design_area_sqft))
             if demand.density_gpm_sqft:
@@ -1649,10 +1788,9 @@ class GraphFrame(ttk.Frame):
             self._ax.plot(dq, dp, "#2ca02c", linewidth=2, linestyle="-",
                           label="Demand Curve", zorder=4)
 
-            # Plot markers for each demand point with labels
+            # Plot markers for each demand point with labels (all same shape)
             for pt in [demand_results.d1, demand_results.d2, demand_results.d3]:
-                marker = "o" if pt.label == "D1" else ("s" if pt.label == "D2" else "^")
-                self._ax.plot(pt.flow_gpm, pt.pressure_psi, marker,
+                self._ax.plot(pt.flow_gpm, pt.pressure_psi, "s",
                               color="#2ca02c", markersize=10, zorder=6,
                               markeredgecolor="black", markeredgewidth=1)
                 # Label the point
