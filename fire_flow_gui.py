@@ -39,6 +39,7 @@ from fire_flow_test import (
     DemandPoint,
     SystemDemand,
     StandardFitting,
+    PipeSegment,
     analyze_flow_test,
     calculate_system_demand,
     calc_pitot_flow,
@@ -54,6 +55,7 @@ from fire_flow_test import (
     FITTING_NAMES,
     STANDARD_PIPE_SIZES,
 )
+from data.materials import PIPE_MATERIALS, get_material_name
 
 
 # ---------------------------------------------------------------------------
@@ -407,6 +409,187 @@ class StandardFittingsWidget(ttk.Frame):
 
 
 # ---------------------------------------------------------------------------
+# Pipe Segment Widgets (for multi-segment piping systems)
+# ---------------------------------------------------------------------------
+
+class PipeSegmentWidget(ttk.LabelFrame):
+    """Input widget for a single pipe segment with its own material, fittings, devices."""
+
+    def __init__(self, parent, segment_index: int, on_remove=None, **kw):
+        self._segment_index = segment_index
+        self._on_remove = on_remove
+        super().__init__(parent, text=f"Segment {segment_index + 1}", **kw)
+
+        # Variables
+        self._sv_name = tk.StringVar(value=f"Segment {segment_index + 1}")
+        self._sv_length = tk.StringVar(value="0")
+        self._sv_diameter = tk.StringVar(value="6")
+        self._sv_material = tk.StringVar(value="new_steel")
+        self._sv_elevation = tk.StringVar(value="0")
+
+        self._build_widgets()
+        self._sv_name.trace_add("write", self._update_title)
+
+    def _build_widgets(self):
+        pad = {"padx": 4, "pady": 2}
+        row = 0
+
+        # Header with name and remove button
+        header = ttk.Frame(self)
+        header.grid(row=row, column=0, columnspan=4, sticky="ew", pady=(0, 4))
+        ttk.Label(header, text="Name:").pack(side="left", padx=(0, 4))
+        ttk.Entry(header, textvariable=self._sv_name, width=16).pack(side="left", padx=(0, 8))
+        if self._on_remove:
+            ttk.Button(header, text="Remove", width=8,
+                       command=lambda: self._on_remove(self._segment_index)).pack(side="right")
+        row += 1
+
+        # Pipe properties in a compact grid
+        props_frame = ttk.Frame(self)
+        props_frame.grid(row=row, column=0, columnspan=4, sticky="ew")
+
+        # Row 1: Length, Diameter
+        ttk.Label(props_frame, text="Length:").grid(row=0, column=0, sticky="e", **pad)
+        ttk.Entry(props_frame, textvariable=self._sv_length, width=8).grid(row=0, column=1, sticky="w", **pad)
+        ttk.Label(props_frame, text="ft").grid(row=0, column=2, sticky="w")
+
+        ttk.Label(props_frame, text="Diameter:").grid(row=0, column=3, sticky="e", **pad)
+        diam_cb = ttk.Combobox(props_frame, textvariable=self._sv_diameter,
+                                values=[str(s) for s in STANDARD_PIPE_SIZES], width=6)
+        diam_cb.grid(row=0, column=4, sticky="w", **pad)
+        ttk.Label(props_frame, text="in").grid(row=0, column=5, sticky="w")
+
+        # Row 2: Material, Elevation
+        ttk.Label(props_frame, text="Material:").grid(row=1, column=0, sticky="e", **pad)
+        mat_labels = [f"{mat.name}" for mat in PIPE_MATERIALS.values()]
+        mat_cb = ttk.Combobox(props_frame, textvariable=self._sv_material,
+                               values=list(PIPE_MATERIALS.keys()), width=20)
+        mat_cb.grid(row=1, column=1, columnspan=3, sticky="w", **pad)
+        mat_cb.bind("<<ComboboxSelected>>", self._on_material_selected)
+
+        ttk.Label(props_frame, text="Elev:").grid(row=1, column=4, sticky="e", **pad)
+        ttk.Entry(props_frame, textvariable=self._sv_elevation, width=6).grid(row=1, column=5, sticky="w", **pad)
+        ttk.Label(props_frame, text="ft").grid(row=1, column=6, sticky="w")
+        row += 1
+
+        # Fittings section
+        ttk.Label(self, text="Fittings:",
+                  font=("Segoe UI", 9)).grid(row=row, column=0, sticky="nw", **pad)
+        self._fittings = StandardFittingsWidget(self, self._sv_diameter)
+        self._fittings.grid(row=row, column=1, columnspan=3, sticky="ew", **pad)
+        row += 1
+
+        # Devices section
+        ttk.Label(self, text="Devices:",
+                  font=("Segoe UI", 9)).grid(row=row, column=0, sticky="nw", **pad)
+        self._devices = DevicesListWidget(self)
+        self._devices.grid(row=row, column=1, columnspan=3, sticky="ew", **pad)
+
+        self.columnconfigure(1, weight=1)
+
+    def _update_title(self, *_):
+        name = self._sv_name.get()
+        self.configure(text=name if name else f"Segment {self._segment_index + 1}")
+
+    def _on_material_selected(self, _):
+        # Could display C-factor info here
+        pass
+
+    def get_segment(self) -> PipeSegment:
+        """Build and return a PipeSegment from current inputs."""
+        try:
+            pipe_diam = float(self._sv_diameter.get().strip())
+        except ValueError:
+            pipe_diam = 6.0
+
+        material_key = self._sv_material.get().strip()
+        if material_key not in PIPE_MATERIALS:
+            material_key = "new_steel"
+
+        return PipeSegment(
+            name=self._sv_name.get().strip(),
+            pipe_length_ft=float(self._sv_length.get().strip() or "0"),
+            pipe_diameter_in=pipe_diam,
+            material=material_key,
+            elevation_diff_ft=float(self._sv_elevation.get().strip() or "0"),
+            fittings=self._fittings.get_fittings(pipe_diam),
+            devices=self._devices.get_devices(),
+        )
+
+    def set_segment(self, seg: PipeSegment):
+        """Populate form from a PipeSegment object."""
+        self._sv_name.set(seg.name or f"Segment {self._segment_index + 1}")
+        self._sv_length.set(str(seg.pipe_length_ft))
+        self._sv_diameter.set(str(seg.pipe_diameter_in))
+        self._sv_material.set(seg.material)
+        self._sv_elevation.set(str(seg.elevation_diff_ft))
+        self._fittings.set_fittings(seg.fittings)
+        self._devices.set_devices(seg.devices)
+
+
+class PipeSegmentsListWidget(ttk.Frame):
+    """Widget managing a list of pipe segments with add/remove functionality."""
+
+    def __init__(self, parent, **kw):
+        super().__init__(parent, **kw)
+        self._segments: list[PipeSegmentWidget] = []
+
+        # Container for segments
+        self._segments_frame = ttk.Frame(self)
+        self._segments_frame.pack(fill="both", expand=True)
+
+        # Add button
+        btn_frame = ttk.Frame(self)
+        btn_frame.pack(fill="x", pady=(4, 0))
+        ttk.Button(btn_frame, text="+ Add Pipe Segment", command=self.add_segment).pack(side="left")
+
+    def add_segment(self, segment: PipeSegment = None) -> PipeSegmentWidget:
+        """Add a new pipe segment widget."""
+        idx = len(self._segments)
+        widget = PipeSegmentWidget(self._segments_frame, idx, on_remove=self._remove_segment)
+        widget.pack(fill="x", pady=(0, 8), padx=2)
+        self._segments.append(widget)
+
+        if segment:
+            widget.set_segment(segment)
+
+        return widget
+
+    def _remove_segment(self, idx: int):
+        """Remove segment at index and renumber remaining segments."""
+        if idx < len(self._segments):
+            self._segments[idx].destroy()
+            self._segments.pop(idx)
+            # Renumber remaining segments
+            for i, seg in enumerate(self._segments):
+                seg._segment_index = i
+                if not seg._sv_name.get() or seg._sv_name.get().startswith("Segment "):
+                    seg._sv_name.set(f"Segment {i + 1}")
+                seg._update_title()
+                seg._on_remove = lambda x=i: self._remove_segment(x)
+
+    def get_segments(self) -> list[PipeSegment]:
+        """Return list of all pipe segments."""
+        return [w.get_segment() for w in self._segments]
+
+    def set_segments(self, segments: list[PipeSegment]):
+        """Set segments from a list."""
+        self.clear()
+        for seg in segments:
+            self.add_segment(seg)
+
+    def clear(self):
+        """Remove all segments."""
+        for w in self._segments:
+            w.destroy()
+        self._segments.clear()
+
+    def has_segments(self) -> bool:
+        """Return True if at least one segment exists."""
+        return len(self._segments) > 0
+
+
+# ---------------------------------------------------------------------------
 # Flow test input frame
 # ---------------------------------------------------------------------------
 
@@ -631,6 +814,8 @@ class SystemDemandFrame(ttk.LabelFrame):
     """Unified input for system demand analysis.
 
     Combines site piping losses and sprinkler demand into a single frame.
+    Supports both simple (single pipe) and advanced (multi-segment) piping modes.
+
     The demand curve is plotted as 3 points:
       D1 (0 GPM): Elevation head only
       D2 (Sprinkler flow): All losses + sprinkler pressure
@@ -642,8 +827,9 @@ class SystemDemandFrame(ttk.LabelFrame):
 
         self._enabled = tk.BooleanVar(value=False)
         self._demand_mode = tk.StringVar(value="direct")  # "direct" or "hazard"
+        self._piping_mode = tk.StringVar(value="simple")  # "simple" or "segments"
 
-        # Site piping vars
+        # Site piping vars (simple mode)
         self._sv_pipe_length = tk.StringVar(value="0")
         self._sv_pipe_diam = tk.StringVar(value="6")
         self._sv_elevation = tk.StringVar(value="0")
@@ -662,6 +848,7 @@ class SystemDemandFrame(ttk.LabelFrame):
         self._build_widgets()
         self._enabled.trace_add("write", self._toggle_enabled)
         self._demand_mode.trace_add("write", self._toggle_demand_mode)
+        self._piping_mode.trace_add("write", self._toggle_piping_mode)
         self._sv_hazard_class.trace_add("write", self._on_hazard_selected)
         self._toggle_enabled()
 
@@ -678,41 +865,60 @@ class SystemDemandFrame(ttk.LabelFrame):
         row = 0
 
         # === Site Piping Section ===
-        ttk.Label(self._content, text="Site Piping",
-                  font=("Segoe UI", 10, "bold")).grid(row=row, column=0, columnspan=3, sticky="w", pady=(4, 2))
+        piping_header = ttk.Frame(self._content)
+        piping_header.grid(row=row, column=0, columnspan=3, sticky="ew", pady=(4, 2))
+        ttk.Label(piping_header, text="Site Piping",
+                  font=("Segoe UI", 10, "bold")).pack(side="left")
+        # Piping mode selector
+        ttk.Radiobutton(piping_header, text="Simple",
+                         variable=self._piping_mode, value="simple").pack(side="right", padx=(8, 0))
+        ttk.Radiobutton(piping_header, text="Multi-Segment",
+                         variable=self._piping_mode, value="segments").pack(side="right")
         row += 1
+
+        # === Simple piping mode frame ===
+        self._simple_frame = ttk.Frame(self._content)
+        self._simple_frame.grid(row=row, column=0, columnspan=3, sticky="ew")
+        srow = 0
 
         for label, sv, unit in [
             ("Pipe Length:", self._sv_pipe_length, "ft"),
             ("Pipe Diameter:", self._sv_pipe_diam, "in"),
             ("Elevation Diff:", self._sv_elevation, "ft (+ = uphill)"),
         ]:
-            ttk.Label(self._content, text=label).grid(row=row, column=0, sticky="e", **pad)
-            ttk.Entry(self._content, textvariable=sv, width=8).grid(row=row, column=1, sticky="w", **pad)
-            ttk.Label(self._content, text=unit).grid(row=row, column=2, sticky="w")
-            row += 1
+            ttk.Label(self._simple_frame, text=label).grid(row=srow, column=0, sticky="e", **pad)
+            ttk.Entry(self._simple_frame, textvariable=sv, width=8).grid(row=srow, column=1, sticky="w", **pad)
+            ttk.Label(self._simple_frame, text=unit).grid(row=srow, column=2, sticky="w")
+            srow += 1
 
         # C-factor
         c_labels = [f"{k.replace('_', ' ').title()} ({v:.0f})" for k, v in C_FACTORS.items()]
-        ttk.Label(self._content, text="C-Factor:").grid(row=row, column=0, sticky="e", **pad)
-        self._c_combo = ttk.Combobox(self._content, textvariable=self._sv_c_factor,
+        ttk.Label(self._simple_frame, text="C-Factor:").grid(row=srow, column=0, sticky="e", **pad)
+        self._c_combo = ttk.Combobox(self._simple_frame, textvariable=self._sv_c_factor,
                                       values=c_labels, width=20)
-        self._c_combo.grid(row=row, column=1, columnspan=2, sticky="w", **pad)
+        self._c_combo.grid(row=srow, column=1, columnspan=2, sticky="w", **pad)
         self._c_combo.bind("<<ComboboxSelected>>", self._on_c_factor_selected)
+        srow += 1
+
+        # Standard Fittings (simple mode)
+        ttk.Label(self._simple_frame, text="Fittings:",
+                  font=("Segoe UI", 9)).grid(row=srow, column=0, sticky="nw", **pad)
+        self._fittings = StandardFittingsWidget(self._simple_frame, self._sv_pipe_diam)
+        self._fittings.grid(row=srow, column=1, columnspan=2, sticky="ew", **pad)
+        srow += 1
+
+        # Device Losses (simple mode)
+        ttk.Label(self._simple_frame, text="Devices:",
+                  font=("Segoe UI", 9)).grid(row=srow, column=0, sticky="nw", **pad)
+        self._devices = DevicesListWidget(self._simple_frame)
+        self._devices.grid(row=srow, column=1, columnspan=2, sticky="ew", **pad)
         row += 1
 
-        # Standard Fittings
-        ttk.Label(self._content, text="Fittings:",
-                  font=("Segoe UI", 9, "bold")).grid(row=row, column=0, sticky="nw", **pad)
-        self._fittings = StandardFittingsWidget(self._content, self._sv_pipe_diam)
-        self._fittings.grid(row=row, column=1, columnspan=2, sticky="ew", **pad)
-        row += 1
-
-        # Device Losses (BFP, etc.)
-        ttk.Label(self._content, text="Devices:",
-                  font=("Segoe UI", 9, "bold")).grid(row=row, column=0, sticky="nw", **pad)
-        self._devices = DevicesListWidget(self._content)
-        self._devices.grid(row=row, column=1, columnspan=2, sticky="ew", **pad)
+        # === Multi-segment piping mode frame ===
+        self._segments_frame = ttk.Frame(self._content)
+        self._segments_frame.grid(row=row, column=0, columnspan=3, sticky="ew")
+        self._pipe_segments = PipeSegmentsListWidget(self._segments_frame)
+        self._pipe_segments.pack(fill="both", expand=True)
         row += 1
 
         # === Sprinkler Demand Section ===
@@ -814,6 +1020,7 @@ class SystemDemandFrame(ttk.LabelFrame):
         self._set_children_state(self._content, state)
         if enabled:
             self._toggle_demand_mode()
+            self._toggle_piping_mode()
 
     def _toggle_demand_mode(self, *_):
         if not self._enabled.get():
@@ -824,6 +1031,18 @@ class SystemDemandFrame(ttk.LabelFrame):
         else:
             self._set_children_state(self._direct_frame, "disabled")
             self._set_children_state(self._hazard_frame, "normal")
+
+    def _toggle_piping_mode(self, *_):
+        if not self._enabled.get():
+            return
+        if self._piping_mode.get() == "simple":
+            self._simple_frame.grid()
+            self._segments_frame.grid_remove()
+            self._set_children_state(self._simple_frame, "normal")
+        else:
+            self._simple_frame.grid_remove()
+            self._segments_frame.grid()
+            self._set_children_state(self._segments_frame, "normal")
 
     def _set_children_state(self, widget, state):
         for child in widget.winfo_children():
@@ -838,42 +1057,48 @@ class SystemDemandFrame(ttk.LabelFrame):
 
     def get_demand(self) -> SystemDemand:
         """Build and return a SystemDemand object from current inputs."""
-        # Parse pipe diameter for fittings
-        try:
-            pipe_diam = float(self._sv_pipe_diam.get().strip())
-        except ValueError:
-            pipe_diam = 6.0
-
-        # Parse C-factor
-        c_str = self._sv_c_factor.get().strip()
-        try:
-            c_val = float(c_str)
-        except ValueError:
-            try:
-                c_val = float(c_str.split("(")[1].rstrip(")"))
-            except (IndexError, ValueError):
-                c_val = 120.0
-
         # Parse hose stream
         hose_str = self._sv_hose_stream.get().strip()
         hose = float(hose_str) if hose_str else 0.0
 
-        # Get fittings and devices
-        fittings = self._fittings.get_fittings(pipe_diam)
-        devices = self._devices.get_devices()
+        # Build demand object based on piping mode
+        if self._piping_mode.get() == "segments" and self._pipe_segments.has_segments():
+            # Multi-segment mode
+            demand = SystemDemand(
+                pipe_segments=self._pipe_segments.get_segments(),
+                hose_stream_gpm=hose,
+            )
+        else:
+            # Simple single-pipe mode
+            try:
+                pipe_diam = float(self._sv_pipe_diam.get().strip())
+            except ValueError:
+                pipe_diam = 6.0
 
-        # Base demand object
-        demand = SystemDemand(
-            pipe_length_ft=float(self._sv_pipe_length.get().strip() or "0"),
-            pipe_diameter_in=pipe_diam,
-            pipe_c_factor=c_val,
-            elevation_diff_ft=float(self._sv_elevation.get().strip() or "0"),
-            fittings=fittings,
-            devices=devices,
-            hose_stream_gpm=hose,
-        )
+            # Parse C-factor
+            c_str = self._sv_c_factor.get().strip()
+            try:
+                c_val = float(c_str)
+            except ValueError:
+                try:
+                    c_val = float(c_str.split("(")[1].rstrip(")"))
+                except (IndexError, ValueError):
+                    c_val = 120.0
 
-        # Sprinkler demand
+            fittings = self._fittings.get_fittings(pipe_diam)
+            devices = self._devices.get_devices()
+
+            demand = SystemDemand(
+                pipe_length_ft=float(self._sv_pipe_length.get().strip() or "0"),
+                pipe_diameter_in=pipe_diam,
+                pipe_c_factor=c_val,
+                elevation_diff_ft=float(self._sv_elevation.get().strip() or "0"),
+                fittings=fittings,
+                devices=devices,
+                hose_stream_gpm=hose,
+            )
+
+        # Sprinkler demand (applies to both modes)
         mode = self._demand_mode.get()
         if mode == "direct":
             flow_str = self._sv_sprinkler_flow.get().strip()
@@ -904,14 +1129,22 @@ class SystemDemandFrame(ttk.LabelFrame):
     def set_demand(self, demand: SystemDemand):
         """Populate form from a SystemDemand object."""
         self._enabled.set(True)
-        self._sv_pipe_length.set(str(demand.pipe_length_ft))
-        self._sv_pipe_diam.set(str(demand.pipe_diameter_in))
-        self._sv_elevation.set(str(demand.elevation_diff_ft))
-        self._sv_c_factor.set(str(demand.pipe_c_factor))
         self._sv_hose_stream.set(str(demand.hose_stream_gpm))
-        self._fittings.set_fittings(demand.fittings)
-        self._devices.set_devices(demand.devices)
 
+        # Check if using multi-segment mode
+        if demand.uses_segments():
+            self._piping_mode.set("segments")
+            self._pipe_segments.set_segments(demand.pipe_segments)
+        else:
+            self._piping_mode.set("simple")
+            self._sv_pipe_length.set(str(demand.pipe_length_ft))
+            self._sv_pipe_diam.set(str(demand.pipe_diameter_in))
+            self._sv_elevation.set(str(demand.elevation_diff_ft))
+            self._sv_c_factor.set(str(demand.pipe_c_factor))
+            self._fittings.set_fittings(demand.fittings)
+            self._devices.set_devices(demand.devices)
+
+        # Sprinkler demand settings
         if demand.sprinkler_flow_gpm is not None:
             self._demand_mode.set("direct")
             self._sv_sprinkler_flow.set(str(demand.sprinkler_flow_gpm))
@@ -931,6 +1164,7 @@ class SystemDemandFrame(ttk.LabelFrame):
 
     def clear(self):
         self._enabled.set(False)
+        self._piping_mode.set("simple")
         self._sv_pipe_length.set("0")
         self._sv_pipe_diam.set("6")
         self._sv_elevation.set("0")
@@ -943,6 +1177,7 @@ class SystemDemandFrame(ttk.LabelFrame):
         self._sv_density.set("")
         self._fittings.clear()
         self._devices.clear()
+        self._pipe_segments.clear()
         self._hazard_info.config(text="")
 
 

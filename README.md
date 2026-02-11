@@ -49,15 +49,14 @@ python fire_flow_test.py --csv tests.csv           # batch from CSV
 - **System K-factor** calculation for quick flow estimation
 - **Supply curve generation**: 50-point (flow, pressure) curve from static down
   to 0 psi residual
-- **Pressure loss adjustment** with two modes:
-  - *Site calculator*: adjusts the hydrant supply curve to the building base of
-    riser (BOR) using elevation difference (0.433 psi/ft), pipe friction loss
-    (Hazen-Williams: variable C-factor, any diameter/length), fitting equivalent
-    lengths, and device losses (fixed psi or Cv-based).
-  - *Manual entry*: enter a single total pressure loss (psi) when you have
-    already calculated or measured the overall drop between the hydrant and the
-    point of use. The flat loss is subtracted from every point on the supply
-    curve.
+- **3-point demand curve analysis**:
+  - *D1 (0 GPM)*: Elevation head loss only (static starting point)
+  - *D2 (sprinkler flow)*: All losses at sprinkler demand + sprinkler pressure
+  - *D3 (total flow)*: All losses at sprinkler + hose flow (pass/fail point)
+- **Multi-segment piping**: model systems with different pipe sizes, materials,
+  and components along the flow path (e.g., underground service + building riser)
+- **Standard fittings library**: 90° elbows, tees, valves, check valves with
+  equivalent lengths by pipe size, auto-adjusted for material C-factor
 - **Export**: JSON results with full metadata, CSV supply curve points
 
 ### GUI (fire_flow_gui.py)
@@ -73,13 +72,12 @@ python fire_flow_test.py --csv tests.csv           # batch from CSV
   required by the Authority Having Jurisdiction (default 20 psi). The graph
   draws a reference line and marks the intersection point where the supply
   curve crosses this threshold.
-- **Pressure loss adjustment**: choose between two modes via radio buttons:
-  - *Calculate from site piping*: enter pipe geometry, elevation, C-factor,
-    fittings, and devices for a detailed loss calculation.
-  - *Manual total loss*: enter a single psi value when you already know the
-    overall system pressure drop.
-  Either mode draws the adjusted supply curve (red) over the raw hydrant curve
-  (blue) with both intersection points labeled.
+- **System demand analysis** with 3-point demand curve:
+  - *Simple mode*: single pipe segment with length, diameter, material, fittings
+  - *Multi-segment mode*: multiple pipe segments for complex piping configurations
+  - Select fittings from standard library with auto-calculated equivalent lengths
+  - Add devices (backflow preventers, meters) with fixed psi or Cv-based losses
+  - Demand curve (green) overlays supply curve (blue) with pass/fail indication
 - **Live pitot preview**: when using the pitot method, computed flow updates in
   real time as you enter pitot pressure and outlet parameters.
 - **Save / Load**: preserves all inputs (test data, site conditions, residual
@@ -261,6 +259,11 @@ Where:
 fire_flow_test.py   - Analysis engine, CLI interface
 fire_flow_gui.py    - Tkinter + matplotlib GUI
 README.md           - This file
+data/               - Reference data packages
+  __init__.py       - Package initialization
+  materials.py      - Pipe materials with C-factors
+  fittings.py       - Standard fittings with equivalent lengths
+  hazards.py        - NFPA 13 hazard classifications
 ```
 
 `fire_flow_gui.py` imports from `fire_flow_test.py` -- both files must be in
@@ -268,8 +271,96 @@ the same directory.
 
 ---
 
+## Multi-Segment Piping Support
+
+The system supports modeling piping runs with multiple segments of different
+sizes, materials, and components. This is common in real-world installations
+where the underground service pipe differs from the building riser.
+
+### Example: Underground + Riser Configuration
+
+```python
+from fire_flow_test import SystemDemand, PipeSegment, StandardFitting
+
+demand = SystemDemand(
+    pipe_segments=[
+        PipeSegment(
+            name="Underground",
+            pipe_length_ft=150,
+            pipe_diameter_in=6,
+            material="cement_lined_ductile_iron",
+            elevation_diff_ft=0,
+            fittings=[StandardFitting("gate_valve", quantity=1)],
+        ),
+        PipeSegment(
+            name="Riser",
+            pipe_length_ft=40,
+            pipe_diameter_in=4,
+            material="new_steel",
+            elevation_diff_ft=25,
+            fittings=[
+                StandardFitting("90_elbow", quantity=2),
+                StandardFitting("check_valve_swing", quantity=1),
+            ],
+            devices=[DeviceLoss(description="BFP", fixed_loss_psi=12)],
+        ),
+    ],
+    sprinkler_flow_gpm=350,
+    sprinkler_pressure_psi=55,
+    hose_stream_gpm=100,
+)
+```
+
+### Material-Adjusted Fittings
+
+Fitting equivalent lengths are automatically adjusted based on pipe material:
+
+```
+L_eq_adjusted = L_eq_base × (120 / C)^1.85
+```
+
+For smoother pipes (higher C-factor), fittings contribute proportionally less
+friction loss. The base equivalent lengths in the database are for Schedule 40
+steel at C=120.
+
+---
+
+## Database Files
+
+Reference data is organized in the `data/` package for easy maintenance:
+
+### materials.py
+
+Contains pipe material properties including:
+- Human-readable name
+- Hazen-Williams C-factor
+- Material description
+
+Available materials: PVC, copper, HDPE, cement-lined ductile iron, new steel,
+aged steel, stainless steel, fiberglass, concrete, corrugated steel.
+
+### fittings.py
+
+Standard fittings with equivalent lengths by pipe diameter:
+- 90° elbow (standard and long radius)
+- 45° elbow
+- Tee (flow through and branch)
+- Gate valve, butterfly valve
+- Swing check valve, alarm check valve, dry pipe valve
+- Reducer, coupling, strainer
+
+### hazards.py
+
+NFPA 13 occupancy classifications:
+- Light hazard, Ordinary hazard (Groups 1 & 2), Extra hazard (Groups 1 & 2)
+- Storage classifications
+- Sprinkler K-factors
+
+---
+
 ## References
 
 - NFPA 291: Recommended Practice for Fire Flow Testing and Marking of Hydrants
+- NFPA 13: Standard for the Installation of Sprinkler Systems
 - Hazen-Williams equation for friction loss in water piping
 - Freeman / Underwriters formula for pitot tube flow measurement

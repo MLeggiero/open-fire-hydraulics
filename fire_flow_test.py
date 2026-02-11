@@ -29,6 +29,16 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
+# Import reference data from the data package
+from data.materials import PIPE_MATERIALS, C_FACTORS, get_c_factor
+from data.fittings import (
+    STANDARD_FITTINGS,
+    FITTING_NAMES,
+    STANDARD_PIPE_SIZES,
+    get_equivalent_length,
+)
+from data.hazards import NFPA13_HAZARD_CLASSES, SPRINKLER_K_FACTORS
+
 
 # ---------------------------------------------------------------------------
 # Constants & standard reference tables (NFPA 291 / NFPA 13 / AWWA)
@@ -69,138 +79,8 @@ HYDRANT_CLASSES: list[tuple[str, int, Optional[int], str]] = [
 # Standard residual pressure targets (psi)
 STANDARD_RESIDUAL_TARGETS: list[int] = [20, 30, 40, 50, 60]
 
-# Hazen-Williams C-factors for reference
-C_FACTORS: dict[str, float] = {
-    "pvc":                          150.0,
-    "copper":                       150.0,
-    "cement_lined_ductile_iron":    140.0,
-    "steel_wet":                    120.0,
-    "steel_dry":                    100.0,
-    "unlined_cast_iron":            100.0,
-    "concrete":                     100.0,
-    "corrugated_steel":              60.0,
-}
-
 # Elevation pressure loss: 1 psi per 2.31 ft of water head
 PSI_PER_FOOT: float = 0.433
-
-
-# ---------------------------------------------------------------------------
-# Standard Fittings - Equivalent Length in Feet by Pipe Size (inches)
-# Based on NFPA 13 and hydraulic reference data (Schedule 40)
-# ---------------------------------------------------------------------------
-
-# Format: {fitting_type: {pipe_diameter_in: equivalent_length_ft}}
-STANDARD_FITTINGS: dict[str, dict[float, float]] = {
-    "90_elbow": {
-        2.0: 5.0, 2.5: 6.0, 3.0: 7.0, 4.0: 10.0, 5.0: 12.0, 6.0: 14.0, 8.0: 18.0,
-    },
-    "45_elbow": {
-        2.0: 2.5, 2.5: 3.0, 3.0: 4.0, 4.0: 5.0, 5.0: 6.0, 6.0: 7.0, 8.0: 9.0,
-    },
-    "long_radius_90": {
-        2.0: 3.0, 2.5: 4.0, 3.0: 5.0, 4.0: 6.0, 5.0: 8.0, 6.0: 9.0, 8.0: 12.0,
-    },
-    "tee_flow_through": {
-        2.0: 3.0, 2.5: 4.0, 3.0: 5.0, 4.0: 6.0, 5.0: 8.0, 6.0: 9.0, 8.0: 12.0,
-    },
-    "tee_flow_branch": {
-        2.0: 10.0, 2.5: 12.0, 3.0: 15.0, 4.0: 20.0, 5.0: 25.0, 6.0: 30.0, 8.0: 40.0,
-    },
-    "gate_valve": {
-        2.0: 1.0, 2.5: 1.5, 3.0: 2.0, 4.0: 2.5, 5.0: 3.0, 6.0: 4.0, 8.0: 5.0,
-    },
-    "butterfly_valve": {
-        2.0: 6.0, 2.5: 7.0, 3.0: 10.0, 4.0: 12.0, 5.0: 18.0, 6.0: 21.0, 8.0: 30.0,
-    },
-    "check_valve_swing": {
-        2.0: 11.0, 2.5: 14.0, 3.0: 16.0, 4.0: 22.0, 5.0: 27.0, 6.0: 32.0, 8.0: 45.0,
-    },
-    "reducer": {
-        2.0: 1.0, 2.5: 1.5, 3.0: 2.0, 4.0: 2.5, 5.0: 3.0, 6.0: 3.5, 8.0: 4.0,
-    },
-    "coupling": {
-        2.0: 0.5, 2.5: 0.5, 3.0: 1.0, 4.0: 1.0, 5.0: 1.5, 6.0: 1.5, 8.0: 2.0,
-    },
-}
-
-# Human-readable names for fittings
-FITTING_NAMES: dict[str, str] = {
-    "90_elbow": "90° Elbow (standard)",
-    "45_elbow": "45° Elbow",
-    "long_radius_90": "90° Long Radius Elbow",
-    "tee_flow_through": "Tee (flow through run)",
-    "tee_flow_branch": "Tee (flow into branch)",
-    "gate_valve": "Gate Valve (fully open)",
-    "butterfly_valve": "Butterfly Valve",
-    "check_valve_swing": "Swing Check Valve",
-    "reducer": "Reducer/Increaser",
-    "coupling": "Coupling",
-}
-
-# Standard pipe sizes (inches)
-STANDARD_PIPE_SIZES: list[float] = [2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0]
-
-
-# ---------------------------------------------------------------------------
-# NFPA 13 Sprinkler System Demand Reference Data
-# ---------------------------------------------------------------------------
-
-# Occupancy hazard classifications with typical design parameters
-# Format: (density_gpm_per_sqft, design_area_sqft, hose_stream_gpm, duration_min)
-NFPA13_HAZARD_CLASSES: dict[str, dict] = {
-    "light_hazard": {
-        "name": "Light Hazard",
-        "density_gpm_sqft": 0.10,
-        "design_area_sqft": 1500,
-        "hose_stream_gpm": 100,
-        "duration_min": 30,
-        "examples": "Offices, churches, schools, hospitals, museums",
-    },
-    "ordinary_hazard_1": {
-        "name": "Ordinary Hazard Group 1",
-        "density_gpm_sqft": 0.15,
-        "design_area_sqft": 1500,
-        "hose_stream_gpm": 250,
-        "duration_min": 60,
-        "examples": "Parking garages, bakeries, laundries, restaurants",
-    },
-    "ordinary_hazard_2": {
-        "name": "Ordinary Hazard Group 2",
-        "density_gpm_sqft": 0.20,
-        "design_area_sqft": 1500,
-        "hose_stream_gpm": 250,
-        "duration_min": 90,
-        "examples": "Machine shops, dry cleaners, tire stores, warehouses",
-    },
-    "extra_hazard_1": {
-        "name": "Extra Hazard Group 1",
-        "density_gpm_sqft": 0.30,
-        "design_area_sqft": 2500,
-        "hose_stream_gpm": 500,
-        "duration_min": 90,
-        "examples": "Aircraft hangars, sawmills, plywood manufacturing",
-    },
-    "extra_hazard_2": {
-        "name": "Extra Hazard Group 2",
-        "density_gpm_sqft": 0.40,
-        "design_area_sqft": 2500,
-        "hose_stream_gpm": 500,
-        "duration_min": 120,
-        "examples": "Flammable liquid spraying, plastics processing",
-    },
-}
-
-# Common sprinkler K-factors (GPM / sqrt(psi))
-SPRINKLER_K_FACTORS: dict[str, float] = {
-    "standard_1/2":    5.6,    # Standard 1/2" orifice
-    "standard_17/32":  8.0,    # Standard 17/32" orifice
-    "large_drop":     11.2,    # Large drop / ESFR
-    "esfr_14":        14.0,    # ESFR K-14
-    "esfr_16.8":      16.8,    # ESFR K-16.8
-    "esfr_25.2":      25.2,    # ESFR K-25.2
-    "residential":     4.9,    # Residential sprinkler
-}
 
 
 # ---------------------------------------------------------------------------
@@ -329,10 +209,42 @@ class AdjustedSupplyResults:
 
 @dataclass
 class StandardFitting:
-    """A standard fitting selected from the library."""
-    fitting_type: str              # Key from STANDARD_FITTINGS
-    pipe_diameter_in: float        # Pipe size to look up equivalent length
-    quantity: int = 1              # Number of this fitting
+    """A standard fitting selected from the library.
+
+    When used with PipeSegment, the pipe_diameter_in is determined by the segment.
+    When used standalone (legacy), pipe_diameter_in should be provided.
+    """
+    fitting_type: str                           # Key from STANDARD_FITTINGS
+    pipe_diameter_in: Optional[float] = None    # Pipe size (optional, for legacy use)
+    quantity: int = 1                           # Number of this fitting
+
+
+@dataclass
+class PipeSegment:
+    """A single pipe segment with its own properties, fittings, and devices.
+
+    Use multiple PipeSegment objects to model a piping system with different
+    diameters, materials, and components along the flow path.
+
+    Example: Underground 6" ductile iron from main to building, then 4" steel
+    riser inside building, each with their own fittings and devices.
+    """
+    name: str = ""                          # Optional label (e.g., "Underground", "Riser")
+    pipe_length_ft: float = 0.0             # Length of this segment
+    pipe_diameter_in: float = 6.0           # Inside diameter (inches)
+    material: str = "new_steel"             # Key from PIPE_MATERIALS
+    elevation_diff_ft: float = 0.0          # Elevation change in this segment (+ = up)
+
+    # Fittings in this segment (uses material C-factor for equiv length)
+    fittings: list[StandardFitting] = field(default_factory=list)
+
+    # Devices in this segment (BFP, meter, etc.)
+    devices: list[DeviceLoss] = field(default_factory=list)
+
+    @property
+    def c_factor(self) -> float:
+        """Get the C-factor for this segment's material."""
+        return get_c_factor(self.material)
 
 
 @dataclass
@@ -344,26 +256,27 @@ class SystemDemand:
       D2 (Sprinkler flow): Elevation + friction + device losses + sprinkler pressure
       D3 (Total flow): D2 recalculated at sprinkler + hose flow (pass/fail point)
 
-    Site piping parameters:
-      - pipe_length_ft: total pipe run from hydrant/main to BOR
-      - pipe_diameter_in: inside diameter of supply pipe
-      - pipe_c_factor: Hazen-Williams C-factor for the pipe
-      - elevation_diff_ft: height of BOR above hydrant (positive = uphill)
+    Site piping can be modeled in two ways:
+      1. Multiple pipe segments (preferred): Use pipe_segments list for systems
+         with different pipe sizes, materials, or components along the path
+      2. Single pipe (legacy): Use pipe_length_ft, pipe_diameter_in, etc. for
+         simple single-pipe systems
+
+    If pipe_segments is not empty, it takes precedence over the single-pipe fields.
 
     Sprinkler system parameters:
       - Use direct entry (sprinkler_flow_gpm, sprinkler_pressure_psi) OR
       - Use hazard_class to calculate from NFPA 13 tables
     """
-    # Site piping
+    # Multiple pipe segments (new approach)
+    pipe_segments: list[PipeSegment] = field(default_factory=list)
+
+    # Single pipe parameters (legacy - used if pipe_segments is empty)
     pipe_length_ft: float = 0.0
     pipe_diameter_in: float = 6.0
     pipe_c_factor: float = 120.0
     elevation_diff_ft: float = 0.0
-
-    # Standard fittings from library
     fittings: list[StandardFitting] = field(default_factory=list)
-
-    # Device losses (BFP, meters - keep custom since they vary widely)
     devices: list[DeviceLoss] = field(default_factory=list)
 
     # Sprinkler demand - direct entry
@@ -379,6 +292,16 @@ class SystemDemand:
     hose_stream_gpm: float = 0.0
 
     notes: str = ""
+
+    def get_total_elevation(self) -> float:
+        """Get total elevation change across all segments."""
+        if self.pipe_segments:
+            return sum(seg.elevation_diff_ft for seg in self.pipe_segments)
+        return self.elevation_diff_ft
+
+    def uses_segments(self) -> bool:
+        """Return True if using multi-segment mode."""
+        return len(self.pipe_segments) > 0
 
 
 @dataclass
@@ -924,34 +847,119 @@ def check_supply_adequacy(
     )
 
 
-def get_fitting_equivalent_length(fitting: StandardFitting) -> float:
-    """Look up equivalent length for a standard fitting at the given pipe size.
+def calc_segment_losses(
+    segment: PipeSegment,
+    flow_gpm: float,
+) -> tuple[float, float, float, float]:
+    """Calculate all losses for a single pipe segment at the given flow.
 
-    Returns the equivalent length in feet, or 0 if the fitting/size is not found.
+    Returns (elevation_loss, pipe_friction, fittings_friction, device_loss) in psi.
     """
-    fitting_data = STANDARD_FITTINGS.get(fitting.fitting_type)
-    if fitting_data is None:
+    c_factor = segment.c_factor
+
+    # Elevation loss
+    elevation_loss = segment.elevation_diff_ft * PSI_PER_FOOT
+
+    # Pipe friction loss
+    pipe_friction = calc_hw_friction_loss(
+        flow_gpm, segment.pipe_length_ft, segment.pipe_diameter_in, c_factor
+    )
+
+    # Fittings friction loss (uses material-adjusted equivalent lengths)
+    fittings_friction = 0.0
+    for fitting in segment.fittings:
+        equiv_len = get_equivalent_length(
+            fitting.fitting_type,
+            segment.pipe_diameter_in,
+            c_factor,
+            fitting.quantity,
+        )
+        fittings_friction += calc_hw_friction_loss(
+            flow_gpm, equiv_len, segment.pipe_diameter_in, c_factor
+        )
+
+    # Device losses
+    device_loss = sum(calc_device_loss(d, flow_gpm) for d in segment.devices)
+
+    return elevation_loss, pipe_friction, fittings_friction, device_loss
+
+
+def calc_total_demand_losses(
+    demand: SystemDemand,
+    flow_gpm: float,
+) -> tuple[float, float, float, float]:
+    """Calculate total losses across all pipe segments at the given flow.
+
+    Supports both multi-segment and single-pipe (legacy) modes.
+
+    Returns (total_elevation, total_pipe_friction, total_fittings_friction, total_device_loss).
+    """
+    if demand.uses_segments():
+        # Multi-segment mode
+        total_elev = 0.0
+        total_pipe = 0.0
+        total_fittings = 0.0
+        total_device = 0.0
+
+        for segment in demand.pipe_segments:
+            elev, pipe, fittings, device = calc_segment_losses(segment, flow_gpm)
+            total_elev += elev
+            total_pipe += pipe
+            total_fittings += fittings
+            total_device += device
+
+        return total_elev, total_pipe, total_fittings, total_device
+    else:
+        # Legacy single-pipe mode
+        elevation_loss = demand.elevation_diff_ft * PSI_PER_FOOT
+
+        pipe_friction = calc_hw_friction_loss(
+            flow_gpm, demand.pipe_length_ft, demand.pipe_diameter_in, demand.pipe_c_factor
+        )
+
+        # Calculate fittings friction using legacy approach
+        fittings_friction = 0.0
+        for fitting in demand.fittings:
+            equiv_len = get_equivalent_length(
+                fitting.fitting_type,
+                demand.pipe_diameter_in,
+                demand.pipe_c_factor,
+                fitting.quantity,
+            )
+            fittings_friction += calc_hw_friction_loss(
+                flow_gpm, equiv_len, demand.pipe_diameter_in, demand.pipe_c_factor
+            )
+
+        device_loss = sum(calc_device_loss(d, flow_gpm) for d in demand.devices)
+
+        return elevation_loss, pipe_friction, fittings_friction, device_loss
+
+
+def get_fitting_equivalent_length(
+    fitting: StandardFitting,
+    c_factor: float = 120.0,
+) -> float:
+    """Backward-compatible wrapper to get equivalent length for a fitting.
+
+    Uses the pipe_diameter_in from the StandardFitting object and optionally
+    adjusts for material C-factor.
+
+    Args:
+        fitting: StandardFitting with fitting_type, pipe_diameter_in, and quantity
+        c_factor: Hazen-Williams C-factor for material adjustment (default 120)
+
+    Returns:
+        Equivalent length in feet, or 0 if fitting type or size not found.
+    """
+    if fitting.pipe_diameter_in is None:
         return 0.0
 
-    # Try exact match first
-    if fitting.pipe_diameter_in in fitting_data:
-        return fitting_data[fitting.pipe_diameter_in] * fitting.quantity
-
-    # Find closest size (interpolate between known sizes)
-    sizes = sorted(fitting_data.keys())
-    if fitting.pipe_diameter_in < sizes[0]:
-        return fitting_data[sizes[0]] * fitting.quantity
-    if fitting.pipe_diameter_in > sizes[-1]:
-        return fitting_data[sizes[-1]] * fitting.quantity
-
-    # Linear interpolation
-    for i in range(len(sizes) - 1):
-        if sizes[i] <= fitting.pipe_diameter_in <= sizes[i + 1]:
-            frac = (fitting.pipe_diameter_in - sizes[i]) / (sizes[i + 1] - sizes[i])
-            eq_len = fitting_data[sizes[i]] + frac * (fitting_data[sizes[i + 1]] - fitting_data[sizes[i]])
-            return eq_len * fitting.quantity
-
-    return 0.0
+    return get_equivalent_length(
+        fitting.fitting_type,
+        fitting.pipe_diameter_in,
+        c_factor,
+        fitting.quantity,
+    )
 
 
 def calculate_system_demand(
@@ -1003,35 +1011,18 @@ def calculate_system_demand(
     hose_stream = demand.hose_stream_gpm
     total_flow = sprinkler_flow + hose_stream
 
-    # Calculate losses at each flow point
+    # Calculate losses at each flow point using the unified helper
     # D1: 0 GPM - only elevation (static head)
-    elevation_loss = demand.elevation_diff_ft * PSI_PER_FOOT
-
-    # Calculate equivalent length from standard fittings
-    fittings_equiv_length = sum(
-        get_fitting_equivalent_length(f) for f in demand.fittings
-    )
+    elevation_loss = demand.get_total_elevation() * PSI_PER_FOOT
 
     # D2: Losses at sprinkler flow
-    pipe_friction_d2 = calc_hw_friction_loss(
-        sprinkler_flow, demand.pipe_length_ft, demand.pipe_diameter_in, demand.pipe_c_factor
-    )
-    fittings_friction_d2 = calc_hw_friction_loss(
-        sprinkler_flow, fittings_equiv_length, demand.pipe_diameter_in, demand.pipe_c_factor
-    )
-    device_loss_d2 = sum(calc_device_loss(d, sprinkler_flow) for d in demand.devices)
-    total_losses_d2 = elevation_loss + pipe_friction_d2 + fittings_friction_d2 + device_loss_d2
+    elev_d2, pipe_d2, fittings_d2, device_d2 = calc_total_demand_losses(demand, sprinkler_flow)
+    total_losses_d2 = elev_d2 + pipe_d2 + fittings_d2 + device_d2
     d2_pressure = total_losses_d2 + sprinkler_pressure
 
     # D3: Losses at total flow (sprinkler + hose)
-    pipe_friction_d3 = calc_hw_friction_loss(
-        total_flow, demand.pipe_length_ft, demand.pipe_diameter_in, demand.pipe_c_factor
-    )
-    fittings_friction_d3 = calc_hw_friction_loss(
-        total_flow, fittings_equiv_length, demand.pipe_diameter_in, demand.pipe_c_factor
-    )
-    device_loss_d3 = sum(calc_device_loss(d, total_flow) for d in demand.devices)
-    total_losses_d3 = elevation_loss + pipe_friction_d3 + fittings_friction_d3 + device_loss_d3
+    elev_d3, pipe_d3, fittings_d3, device_d3 = calc_total_demand_losses(demand, total_flow)
+    total_losses_d3 = elev_d3 + pipe_d3 + fittings_d3 + device_d3
     d3_pressure = total_losses_d3 + sprinkler_pressure
 
     # Create the three demand points
@@ -1106,10 +1097,10 @@ def calculate_system_demand(
         sprinkler_demand_gpm=round(sprinkler_flow, 1),
         hose_stream_gpm=round(hose_stream, 1),
         total_demand_gpm=round(total_flow, 1),
-        elevation_loss_psi=round(elevation_loss, 2),
-        pipe_friction_loss_psi=round(pipe_friction_d3, 2),
-        fittings_friction_loss_psi=round(fittings_friction_d3, 2),
-        device_loss_psi=round(device_loss_d3, 2),
+        elevation_loss_psi=round(elev_d3, 2),
+        pipe_friction_loss_psi=round(pipe_d3, 2),
+        fittings_friction_loss_psi=round(fittings_d3, 2),
+        device_loss_psi=round(device_d3, 2),
         sprinkler_pressure_psi=round(sprinkler_pressure, 1),
         total_demand_pressure_psi=round(d3_pressure, 1),
         d1=d1,
